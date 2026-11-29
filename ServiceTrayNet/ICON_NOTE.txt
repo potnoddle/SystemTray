@@ -1,0 +1,1 @@
+Optional: place an app.ico here for a custom tray icon.

@@ -1,0 +1,24 @@
+# Build outputs
+build/
+**/build/
+**/bin/
+**/obj/
+publish/
+**/publish/
+*.exe
+*.pdb
+*.ilk
+*.obj
+*.o
+*.log
+
+# IDE & OS
+.vs/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# User Configuration (do not commit machine-specific services)
+services.yaml
+**/services.yaml

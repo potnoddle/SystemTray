@@ -18,7 +18,29 @@ Driven entirely by external YAML configuration (`services.yaml`), allowing you t
    *(or for .NET: `copy ServiceTrayNet\config\services.default.yaml ServiceTrayNet\config\services.yaml`)*
 
 2. Edit `services.yaml` with your commands, ports, or processes.
-3. Build and run either **ServiceTrayCpp** or **ServiceTrayNet**.
+3. Build using the smart build script (auto-detects ARM64 vs x64):
+   ```powershell
+   .\build.ps1
+   ```
+
+## Building
+
+The repository includes a PowerShell build script (`build.ps1`) that automatically checks your machine's architecture (`arm64` or `x64`):
+
+```powershell
+# Auto-detects host platform (e.g. ARM64) and builds ServiceTrayCpp:
+.\build.ps1
+
+# Build both C++ and .NET projects:
+.\build.ps1 -Project All
+
+# Override target architecture explicitly:
+.\build.ps1 -Arch x64
+.\build.ps1 -Arch arm64
+
+# Clean rebuild:
+.\build.ps1 -Clean
+```
 
 ## Configuration Example
 

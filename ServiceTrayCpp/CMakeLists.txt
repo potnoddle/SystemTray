@@ -12,6 +12,11 @@ add_executable(ServiceManager WIN32
     src/main.cpp
     src/Config.cpp
     src/TrayApp.cpp
+    src/Logger.cpp
+    src/NamedPipeServer.cpp
+    src/NamedPipeClient.cpp
+    src/McpServer.cpp
+    src/CliHandler.cpp
     src/resource.rc
 )
 

@@ -40,7 +40,25 @@ The repository includes a PowerShell build script (`build.ps1`) that automatical
 
 # Clean rebuild:
 .\build.ps1 -Clean
+
+# Build and install locally:
+.\build.ps1 -Install
 ```
+
+## CLI & MCP Server Support
+
+`ServiceTrayCpp` features a Windows Named Pipe IPC (`\\.\pipe\ServiceManager`) enabling full external control without any open network ports:
+
+- **CLI Commands:**
+  ```powershell
+  ServiceManager.exe --list
+  ServiceManager.exe --status
+  ServiceManager.exe --start "<service-name>"
+  ServiceManager.exe --stop "<service-name>"
+  ServiceManager.exe --list --json
+  ```
+- **Native C++ MCP Server (`--mcp`):**
+  Direct Model Context Protocol stdio support for Claude Desktop, Gemini, Antigravity, and Cursor with zero Python dependencies.
 
 ## Configuration Example
 

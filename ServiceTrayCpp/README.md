@@ -10,6 +10,10 @@ Written in modern C++17 using only the Win32 API. No .NET runtime, no Qt, no Ele
 - Left/right-click context menu with live service state dots
 - Individual **Start / Stop** per service
 - Named groups with **Start all / Stop all**
+- **Windows Named Pipe IPC (`\\.\pipe\ServiceManager`)** for fast, zero-port local control
+- **Command-Line Interface (CLI)**: control services directly via `ServiceManager.exe --list`, `--start`, `--stop`, `--status`, etc.
+- **Native C++ MCP Server (`--mcp`)**: standard Model Context Protocol (JSON-RPC over stdio) for Claude Desktop, Gemini, Antigravity, and Cursor with zero Python dependencies
+- **Structured Error Logging**: rotating 5MB log file (`service_manager.log`) with timestamped levels and zero log-spamming
 - YAML configuration (simple subset parser – no external YAML library required)
 - Reload config at runtime
 - Open config folder from the menu
@@ -52,6 +56,57 @@ To start automatically with Windows, place a shortcut in the Startup folder:
 ```
 %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup
 ```
+
+## CLI Usage
+
+When `ServiceManager.exe` is already running in the tray, you can control it directly from any command prompt or PowerShell session:
+
+```powershell
+# List all services and their runtime status:
+ServiceManager.exe --list
+
+# Show overall traffic light and running/stopped counts:
+ServiceManager.exe --status
+
+# Start or stop a specific service:
+ServiceManager.exe --start "Langflow (Port 7860)"
+ServiceManager.exe --stop "Langflow (Port 7860)"
+ServiceManager.exe --restart "Langflow (Port 7860)"
+
+# Start or stop an entire group:
+ServiceManager.exe --start-group "Local Models"
+ServiceManager.exe --stop-group "Infrastructure"
+
+# Get machine-parseable JSON:
+ServiceManager.exe --list --json
+ServiceManager.exe --status --json
+```
+
+## Model Context Protocol (MCP) Server
+
+`ServiceManager.exe` embeds a native C++ Model Context Protocol server communicating via JSON-RPC 2.0 over standard I/O (`stdin`/`stdout`).
+
+Add it to your MCP client (Antigravity, Claude Desktop, Cursor):
+
+```json
+{
+  "mcpServers": {
+    "servicemanager": {
+      "command": "C:\\AI\\tray\\ServiceManager.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Exposed MCP tools:
+- `list_services`: Returns all services with live statuses, ports, and groups.
+- `start_service`: Starts a service by name.
+- `stop_service`: Stops a service by name.
+- `restart_service`: Restarts a service by name.
+- `get_service_status`: Queries live health and details for a specific service.
+- `start_group`: Starts all services in a group.
+- `stop_group`: Stops all services in a group.
 
 ## Configuration
 

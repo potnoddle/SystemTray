@@ -5,7 +5,11 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <memory>
+#include <mutex>
 #include "Config.h"
+
+class NamedPipeServer;
 
 class TrayApp {
 public:
@@ -28,6 +32,8 @@ private:
     void OpenConfigFolder();
     void ShowBalloon(const std::wstring& title, const std::wstring& text);
     std::wstring GetConfigPath() const;
+
+    std::string HandleIpcRequest(const std::string& reqJson);
 
     enum class ServiceState {
         Stopped,
@@ -53,6 +59,7 @@ private:
     ServiceState GetServiceState(size_t index);
     bool CheckServiceRunning(const ServiceItem& s);
     void StartServiceItem(size_t index);
+    void StopServiceItem(size_t index);
     void ToggleService(size_t index);
 
     HINSTANCE hInst_ = nullptr;
@@ -62,6 +69,8 @@ private:
     Config config_;
     std::wstring configPath_;
     std::vector<RuntimeServiceState> states_;
+    std::mutex dataMutex_;
+    std::unique_ptr<NamedPipeServer> pipeServer_;
 
     // Status dot bitmaps for native Win32 menus
     HBITMAP hBmpRunning_ = nullptr;
@@ -96,6 +105,13 @@ private:
     static constexpr UINT ID_RELOAD = 9001;
     static constexpr UINT ID_OPEN_CONFIG = 9002;
     static constexpr UINT ID_EXIT = 9003;
+
+    // Custom IPC message IDs
+    static constexpr UINT WM_USER_IPC_START       = WM_USER + 100;
+    static constexpr UINT WM_USER_IPC_STOP        = WM_USER + 101;
+    static constexpr UINT WM_USER_IPC_RESTART     = WM_USER + 102;
+    static constexpr UINT WM_USER_IPC_START_GROUP = WM_USER + 103;
+    static constexpr UINT WM_USER_IPC_STOP_GROUP  = WM_USER + 104;
 
     struct TrackedMenuInfo {
         HMENU hMenu = nullptr;

@@ -1,4 +1,8 @@
 #include "TrayApp.h"
+#include "NamedPipeServer.h"
+#include "Logger.h"
+#include "JsonHelper.h"
+#include "IpcProtocol.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <tlhelp32.h>
@@ -14,7 +18,7 @@
 #pragma comment(lib, "shlwapi.lib")
 
 static void DebugLog(const std::string& msg) {
-    OutputDebugStringA((msg + "\n").c_str());
+    LOG_DEBUG(msg);
 }
 
 TrayApp* TrayApp::instance_ = nullptr;
@@ -35,7 +39,11 @@ TrayApp::TrayApp() {
 }
 
 TrayApp::~TrayApp() {
-    DebugLog("TrayApp destructor called");
+    LOG_DEBUG("TrayApp destructor called");
+    if (pipeServer_) {
+        pipeServer_->Stop();
+        pipeServer_.reset();
+    }
     CleanupStatusBitmaps();
     if (nid_.hWnd && trayAdded_) {
         Shell_NotifyIconW(NIM_DELETE, &nid_);
@@ -432,6 +440,13 @@ bool TrayApp::Init(HINSTANCE hInstance) {
 
     BuildMenu();
     DebugLog("BuildMenu completed successfully");
+
+    // Start Named Pipe IPC Server
+    pipeServer_ = std::make_unique<NamedPipeServer>([this](const std::string& req) {
+        return HandleIpcRequest(req);
+    });
+    pipeServer_->Start();
+
     return true;
 }
 
@@ -511,13 +526,7 @@ LRESULT CALLBACK TrayApp::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 instance_->StartServiceItem(e.serviceIndex);
             }
             else if (e.type == MenuEntry::ServiceStop) {
-                const auto& s = instance_->config_.services[e.serviceIndex];
-                if (e.serviceIndex < instance_->states_.size()) {
-                    instance_->states_[e.serviceIndex].state = ServiceState::Stopping;
-                    instance_->states_[e.serviceIndex].transitionStartTime = GetTickCount();
-                }
-                instance_->UpdateTrayIcon();
-                instance_->RunCommand(s.stop, s.name, "Stop");
+                instance_->StopServiceItem(e.serviceIndex);
             }
             else if (e.type == MenuEntry::ServiceOpen) {
                 const auto& s = instance_->config_.services[e.serviceIndex];
@@ -539,14 +548,9 @@ LRESULT CALLBACK TrayApp::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 for (size_t i = 0; i < instance_->config_.services.size(); ++i) {
                     const auto& s = instance_->config_.services[i];
                     if (s.group == e.groupName) {
-                        if (i < instance_->states_.size()) {
-                            instance_->states_[i].state = ServiceState::Stopping;
-                            instance_->states_[i].transitionStartTime = GetTickCount();
-                        }
-                        instance_->RunCommand(s.stop, s.name, "Stop");
+                        instance_->StopServiceItem(i);
                     }
                 }
-                instance_->UpdateTrayIcon();
             }
         }
         else if (id == ID_RELOAD) {
@@ -556,13 +560,45 @@ LRESULT CALLBACK TrayApp::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             instance_->OpenConfigFolder();
         }
         else if (id == ID_EXIT) {
-            DebugLog("ID_EXIT clicked, calling PostQuitMessage(0)");
+            LOG_INFO("ID_EXIT clicked, calling PostQuitMessage(0)");
             PostQuitMessage(0);
         }
         return 0;
     }
+    case WM_USER_IPC_START:
+        instance_->StartServiceItem(static_cast<size_t>(wParam));
+        return 0;
+    case WM_USER_IPC_STOP:
+        instance_->StopServiceItem(static_cast<size_t>(wParam));
+        return 0;
+    case WM_USER_IPC_RESTART:
+        instance_->StopServiceItem(static_cast<size_t>(wParam));
+        instance_->StartServiceItem(static_cast<size_t>(wParam));
+        return 0;
+    case WM_USER_IPC_START_GROUP: {
+        std::unique_ptr<std::string> pGroup(reinterpret_cast<std::string*>(lParam));
+        if (pGroup) {
+            for (size_t i = 0; i < instance_->config_.services.size(); ++i) {
+                if (instance_->config_.services[i].group == *pGroup) {
+                    instance_->StartServiceItem(i);
+                }
+            }
+        }
+        return 0;
+    }
+    case WM_USER_IPC_STOP_GROUP: {
+        std::unique_ptr<std::string> pGroup(reinterpret_cast<std::string*>(lParam));
+        if (pGroup) {
+            for (size_t i = 0; i < instance_->config_.services.size(); ++i) {
+                if (instance_->config_.services[i].group == *pGroup) {
+                    instance_->StopServiceItem(i);
+                }
+            }
+        }
+        return 0;
+    }
     case WM_DESTROY:
-        DebugLog("WM_DESTROY received, calling PostQuitMessage(0)");
+        LOG_INFO("WM_DESTROY received, calling PostQuitMessage(0)");
         PostQuitMessage(0);
         return 0;
     }
@@ -893,19 +929,24 @@ void TrayApp::StartServiceItem(size_t index) {
     RunCommand(s.start, s.name, "Start");
 }
 
-void TrayApp::ToggleService(size_t index) {
+void TrayApp::StopServiceItem(size_t index) {
     if (index >= config_.services.size()) return;
     const auto& s = config_.services[index];
+    if (index < states_.size()) {
+        states_[index].state = ServiceState::Stopping;
+        states_[index].transitionStartTime = GetTickCount();
+        states_[index].pendingAutoOpen = false;
+    }
+    UpdateTrayIcon();
+    RunCommand(s.stop, s.name, "Stop");
+}
+
+void TrayApp::ToggleService(size_t index) {
+    if (index >= config_.services.size()) return;
     ServiceState st = GetServiceState(index);
 
     if (st == ServiceState::Running || st == ServiceState::Starting) {
-        if (index < states_.size()) {
-            states_[index].state = ServiceState::Stopping;
-            states_[index].transitionStartTime = GetTickCount();
-            states_[index].pendingAutoOpen = false;
-        }
-        UpdateTrayIcon();
-        RunCommand(s.stop, s.name, "Stop");
+        StopServiceItem(index);
     } else {
         StartServiceItem(index);
     }
@@ -993,6 +1034,7 @@ void TrayApp::ReloadConfig() {
 
 void TrayApp::RunCommand(const std::string& cmd, const std::string& name, const std::string& action) {
     if (cmd.empty()) return;
+    LOG_INFO("Executing command [" + action + " " + name + "]: " + cmd);
 
     std::wstring full = L"cmd.exe /c " + ToWide(cmd);
 
@@ -1008,7 +1050,10 @@ void TrayApp::RunCommand(const std::string& cmd, const std::string& name, const 
                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        LOG_INFO("Process successfully launched for " + name);
     } else {
+        DWORD err = GetLastError();
+        LOG_ERROR("Failed to create process for " + name + " (error " + std::to_string(err) + ")");
         ShowBalloon(L"Failed to run command", ToWide(action + " " + name));
     }
 }
@@ -1046,4 +1091,134 @@ void TrayApp::OpenConfigFolder() {
         dir = dir.substr(0, pos);
 
     ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
+    std::string action = JsonHelper::GetStringField(reqJson, "action");
+    LOG_INFO("IPC Action received: " + action);
+
+    if (action == "list") {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        std::ostringstream ss;
+        ss << "{\"status\":\"ok\",\"traffic_light\":\"" 
+           << (lastTrayStatus_ == TrayStatus::Running ? "green" :
+               lastTrayStatus_ == TrayStatus::Starting ? "amber" :
+               lastTrayStatus_ == TrayStatus::Stopping ? "orange" : "red")
+           << "\",\"services\":[";
+
+        for (size_t i = 0; i < config_.services.size(); ++i) {
+            if (i > 0) ss << ",";
+            const auto& s = config_.services[i];
+            ServiceState st = (i < states_.size()) ? states_[i].state : ServiceState::Stopped;
+            std::string stStr = (st == ServiceState::Running ? "Running" :
+                                 st == ServiceState::Starting ? "Starting" :
+                                 st == ServiceState::Stopping ? "Stopping" : "Stopped");
+            ss << "{\"name\":\"" << JsonHelper::Escape(s.name) << "\""
+               << ",\"group\":\"" << JsonHelper::Escape(s.group) << "\""
+               << ",\"state\":\"" << stStr << "\""
+               << ",\"port\":" << s.checkPort
+               << ",\"process\":\"" << JsonHelper::Escape(s.checkProcess) << "\""
+               << ",\"open\":\"" << JsonHelper::Escape(s.open) << "\"}";
+        }
+        ss << "]}";
+        return ss.str();
+    }
+    else if (action == "status") {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        size_t running = 0, starting = 0, stopping = 0, stopped = 0;
+        for (const auto& st : states_) {
+            if (st.state == ServiceState::Running) running++;
+            else if (st.state == ServiceState::Starting) starting++;
+            else if (st.state == ServiceState::Stopping) stopping++;
+            else stopped++;
+        }
+        std::ostringstream ss;
+        ss << "{\"status\":\"ok\",\"traffic_light\":\""
+           << (lastTrayStatus_ == TrayStatus::Running ? "green" :
+               lastTrayStatus_ == TrayStatus::Starting ? "amber" :
+               lastTrayStatus_ == TrayStatus::Stopping ? "orange" : "red")
+           << "\",\"total\":" << config_.services.size()
+           << ",\"running\":" << running
+           << ",\"starting\":" << starting
+           << ",\"stopping\":" << stopping
+           << ",\"stopped\":" << stopped << "}";
+        return ss.str();
+    }
+    else if (action == "start") {
+        std::string target = JsonHelper::GetStringField(reqJson, "service");
+        int foundIdx = -1;
+        {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            for (size_t i = 0; i < config_.services.size(); ++i) {
+                if (config_.services[i].name == target) {
+                    foundIdx = (int)i;
+                    break;
+                }
+            }
+        }
+        if (foundIdx < 0) {
+            LOG_WARN("IPC start requested for unknown service: " + target);
+            return "{\"status\":\"error\",\"error\":\"Service not found: " + JsonHelper::Escape(target) + "\"}";
+        }
+        PostMessageW(hwnd_, WM_USER_IPC_START, (WPARAM)foundIdx, 0);
+        return "{\"status\":\"ok\",\"message\":\"Start initiated for " + JsonHelper::Escape(target) + "\"}";
+    }
+    else if (action == "stop") {
+        std::string target = JsonHelper::GetStringField(reqJson, "service");
+        int foundIdx = -1;
+        {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            for (size_t i = 0; i < config_.services.size(); ++i) {
+                if (config_.services[i].name == target) {
+                    foundIdx = (int)i;
+                    break;
+                }
+            }
+        }
+        if (foundIdx < 0) {
+            LOG_WARN("IPC stop requested for unknown service: " + target);
+            return "{\"status\":\"error\",\"error\":\"Service not found: " + JsonHelper::Escape(target) + "\"}";
+        }
+        PostMessageW(hwnd_, WM_USER_IPC_STOP, (WPARAM)foundIdx, 0);
+        return "{\"status\":\"ok\",\"message\":\"Stop initiated for " + JsonHelper::Escape(target) + "\"}";
+    }
+    else if (action == "restart") {
+        std::string target = JsonHelper::GetStringField(reqJson, "service");
+        int foundIdx = -1;
+        {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            for (size_t i = 0; i < config_.services.size(); ++i) {
+                if (config_.services[i].name == target) {
+                    foundIdx = (int)i;
+                    break;
+                }
+            }
+        }
+        if (foundIdx < 0) {
+            LOG_WARN("IPC restart requested for unknown service: " + target);
+            return "{\"status\":\"error\",\"error\":\"Service not found: " + JsonHelper::Escape(target) + "\"}";
+        }
+        PostMessageW(hwnd_, WM_USER_IPC_RESTART, (WPARAM)foundIdx, 0);
+        return "{\"status\":\"ok\",\"message\":\"Restart initiated for " + JsonHelper::Escape(target) + "\"}";
+    }
+    else if (action == "start_group") {
+        std::string group = JsonHelper::GetStringField(reqJson, "group");
+        LOG_INFO("IPC start_group requested for: " + group);
+        PostMessageW(hwnd_, WM_USER_IPC_START_GROUP, 0, (LPARAM)new std::string(group));
+        return "{\"status\":\"ok\",\"message\":\"Start group initiated for " + JsonHelper::Escape(group) + "\"}";
+    }
+    else if (action == "stop_group") {
+        std::string group = JsonHelper::GetStringField(reqJson, "group");
+        LOG_INFO("IPC stop_group requested for: " + group);
+        PostMessageW(hwnd_, WM_USER_IPC_STOP_GROUP, 0, (LPARAM)new std::string(group));
+        return "{\"status\":\"ok\",\"message\":\"Stop group initiated for " + JsonHelper::Escape(group) + "\"}";
+    }
+    else if (action == "reload") {
+        LOG_INFO("IPC reload requested");
+        PostMessageW(hwnd_, WM_COMMAND, ID_RELOAD, 0);
+        return "{\"status\":\"ok\",\"message\":\"Configuration reload requested\"}";
+    }
+
+    LOG_WARN("IPC Unknown action received: " + action);
+    return "{\"status\":\"error\",\"error\":\"Unknown action: " + JsonHelper::Escape(action) + "\"}";
 }

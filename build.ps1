@@ -280,113 +280,24 @@ if ($Project -in @('Rust', 'All')) {
 # -------------------------------------------------------------------------
 # Installation
 # -------------------------------------------------------------------------
-function Install-ServiceManager([string]$targetDir, [string]$arch, [string]$cfg, [string]$proj) {
-    $sourceLabel = if ($proj -eq 'Rust') { "ServiceTrayRs" } else { "ServiceTrayCpp" }
-    Write-Host "`n--- Installing $sourceLabel to $targetDir ---" -ForegroundColor Green
-
-    if ($proj -eq 'Rust') {
-        $binPath = Join-Path $scriptRoot "build\rs-$arch\ServiceTrayRs.exe"
-    } else {
-        $binPath = Join-Path $scriptRoot "build\cpp-$arch\ServiceManager.exe"
-        if (-not (Test-Path $binPath)) {
-            $binPath = Join-Path $scriptRoot "build\cpp-$arch\$cfg\ServiceManager.exe"
-        }
-    }
-    if (-not (Test-Path $binPath)) {
-        throw "Binary not found at $binPath. Run build first."
-    }
-
-    # Stop running instance if any
-    $running = Get-Process -Name "ServiceManager" -ErrorAction SilentlyContinue
-    if ($running) {
-        Write-Host "Stopping running ServiceManager (PID: $($running.Id -join ', '))..." -ForegroundColor Yellow
-        $running | Stop-Process -Force
-        Start-Sleep -Milliseconds 600
-    }
-
-    if (-not (Test-Path $targetDir)) {
-        New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-    }
-
-    $targetConfigDir = Join-Path $targetDir "config"
-    if (-not (Test-Path $targetConfigDir)) {
-        New-Item -ItemType Directory -Path $targetConfigDir -Force | Out-Null
-    }
-
-    # Copy binary and icon
-    Copy-Item -Path $binPath -Destination (Join-Path $targetDir "ServiceManager.exe") -Force
-    Write-Host "Copied ServiceManager.exe -> $targetDir" -ForegroundColor DarkGray
-
-    $iconSrc = Join-Path $scriptRoot "ServiceTrayCpp\src\gear.ico"
-    if (Test-Path $iconSrc) {
-        Copy-Item -Path $iconSrc -Destination (Join-Path $targetDir "gear.ico") -Force
-    }
-
-    # Copy services.default.yaml
-    $defConfigSrc = Join-Path $scriptRoot "ServiceTrayCpp\config\services.default.yaml"
-    if (Test-Path $defConfigSrc) {
-        Copy-Item -Path $defConfigSrc -Destination (Join-Path $targetConfigDir "services.default.yaml") -Force
-    }
-
-    # If services.yaml does not exist at destination, copy from source or default
-    $destYaml = Join-Path $targetConfigDir "services.yaml"
-    if (-not (Test-Path $destYaml)) {
-        $srcYaml = Join-Path $scriptRoot "ServiceTrayCpp\config\services.yaml"
-        if (Test-Path $srcYaml) {
-            Copy-Item -Path $srcYaml -Destination $destYaml -Force
-            Write-Host "Initialized $destYaml from workspace." -ForegroundColor DarkGray
-        } elseif (Test-Path $defConfigSrc) {
-            Copy-Item -Path $defConfigSrc -Destination $destYaml -Force
-            Write-Host "Initialized $destYaml from default template." -ForegroundColor DarkGray
-        }
-    }
-
-    # Ensure Startup shortcut
-    $startupDir = [System.IO.Path]::Combine($env:APPDATA, "Microsoft\Windows\Start Menu\Programs\Startup")
-    $shortcutPath = Join-Path $startupDir "ServiceManager.lnk"
-    try {
-        $wsh = New-Object -ComObject WScript.Shell
-        $sc = $wsh.CreateShortcut($shortcutPath)
-        $sc.TargetPath = Join-Path $targetDir "ServiceManager.exe"
-        $sc.WorkingDirectory = $targetDir
-        $sc.Description = "ServiceTray Service Manager"
-        $sc.Save()
-        Write-Host "Startup shortcut verified: $shortcutPath" -ForegroundColor DarkGray
-    } catch {
-        Write-Warning "Could not update startup shortcut: $_"
-    }
-
-    # Launch newly installed process (detached via WMI so it persists independently of the caller shell)
-    Write-Host "Launching ServiceManager.exe from $targetDir..." -ForegroundColor Green
-    $exeTarget = Join-Path $targetDir "ServiceManager.exe"
-    try {
-        Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-            CommandLine = "`"$exeTarget`""
-            CurrentDirectory = $targetDir
-        } | Out-Null
-    } catch {
-        Start-Process -FilePath $exeTarget -WorkingDirectory $targetDir
-    }
-
-    Start-Sleep -Milliseconds 800
-    $newProc = Get-Process -Name "ServiceManager" -ErrorAction SilentlyContinue
-    if ($newProc) {
-        Write-Host "ServiceManager is running (PID: $($newProc.Id))." -ForegroundColor Green
-    } else {
-        Write-Warning "Process did not stay running. Check configuration or logs."
-    }
-}
-
 if ($Install) {
-    $resolvedInstallDir = $InstallDir
-    if (-not $resolvedInstallDir) {
-        if (Test-Path "C:\AI\tray") {
-            $resolvedInstallDir = "C:\AI\tray"
-        } else {
-            $resolvedInstallDir = Join-Path $env:LOCALAPPDATA "Programs\ServiceManager"
-        }
+    $installScript = Join-Path $scriptRoot "install.ps1"
+    if (-not (Test-Path $installScript)) {
+        throw "install.ps1 not found at $installScript."
     }
-    Install-ServiceManager -targetDir $resolvedInstallDir -arch $targetArch -cfg $Config -proj $Project
+
+    $installProj = if ($Project -eq 'All') { 'Cpp' } else { $Project }
+    $installArgs = @{
+        Project = $installProj
+        Arch    = $targetArch
+        Config  = $Config
+        NoBuild = $true
+    }
+    if ($InstallDir) {
+        $installArgs['InstallDir'] = $InstallDir
+    }
+
+    & $installScript @installArgs
 }
 
 Write-Host "`nBuild process complete." -ForegroundColor Cyan

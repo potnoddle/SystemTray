@@ -49,6 +49,24 @@ The repository includes a PowerShell build script (`build.ps1`) that automatical
 .\build.ps1 -Install
 ```
 
+## Installing
+
+Use `install.ps1` to build (if needed), deploy `ServiceManager.exe` and configs, configure the Windows Startup shortcut, optionally register the MCP server in Antigravity, and launch in the system tray:
+
+```powershell
+# Install the Rust version (auto-detects ARM64/x64, builds if missing):
+.\install.ps1
+
+# Install the C++ version and force a rebuild:
+.\install.ps1 -Project Cpp -Rebuild
+
+# Install Rust version and register native MCP server in Antigravity:
+.\install.ps1 -Project Rust -RegisterMcp
+
+# Uninstall (preserves config\services.yaml):
+.\install.ps1 -Uninstall
+```
+
 ## CLI & MCP Server Support
 
 `ServiceTrayCpp` features a Windows Named Pipe IPC (`\\.\pipe\ServiceManager`) enabling full external control without any open network ports:

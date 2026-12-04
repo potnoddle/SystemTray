@@ -76,6 +76,7 @@ private:
     HBITMAP hBmpRunning_ = nullptr;
     HBITMAP hBmpStarting_ = nullptr;
     HBITMAP hBmpStopping_ = nullptr;
+    HBITMAP hBmpMixed_ = nullptr;
     HBITMAP hBmpStopped_ = nullptr;
     void InitStatusBitmaps();
     void CleanupStatusBitmaps();

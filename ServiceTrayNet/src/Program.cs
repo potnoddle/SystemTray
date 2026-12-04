@@ -52,6 +52,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private static readonly Color ColorRunning  = Color.FromArgb(34, 197, 94);  // Vibrant Green
     private static readonly Color ColorOrange   = Color.FromArgb(249, 115, 22); // Vibrant Orange
+    private static readonly Color ColorMixed    = Color.FromArgb(250, 204, 21); // Vibrant Yellow
     private static readonly Color ColorStopped  = Color.FromArgb(239, 68, 68);  // Vibrant Red
 
     private readonly NotifyIcon _trayIcon;
@@ -66,6 +67,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private Bitmap? _bmpRunning;
     private Bitmap? _bmpOrange;
+    private Bitmap? _bmpMixed;
     private Bitmap? _bmpStopped;
 
     private Icon? _baseIcon;
@@ -136,6 +138,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         _bmpRunning ??= CreateCircleBitmap(ColorRunning, 16);
         _bmpOrange  ??= CreateCircleBitmap(ColorOrange, 16);
+        _bmpMixed   ??= CreateCircleBitmap(ColorMixed, 16);
         _bmpStopped ??= CreateCircleBitmap(ColorStopped, 16);
     }
 
@@ -472,8 +475,9 @@ services:
             }
 
             // First-level group dot rule:
-            // - Orange: any service changing state OR some (not all) running
+            // - Orange: any service changing state
             // - Green:  all services running
+            // - Yellow: some (not all) services running (mixed running & stopped)
             // - Red:    none running or changing
             Bitmap groupBmp = _bmpStopped!;
             if (startingCount > 0 || stoppingCount > 0)
@@ -486,7 +490,7 @@ services:
             }
             else if (runningCount > 0)
             {
-                groupBmp = _bmpOrange!;
+                groupBmp = _bmpMixed!;
             }
 
             var groupItem = new ToolStripMenuItem(title, groupBmp);
@@ -1016,6 +1020,7 @@ services:
 
             _bmpRunning?.Dispose();
             _bmpOrange?.Dispose();
+            _bmpMixed?.Dispose();
             _bmpStopped?.Dispose();
 
             CleanupTrayIcons();

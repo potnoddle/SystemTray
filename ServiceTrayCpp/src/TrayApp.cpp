@@ -107,6 +107,7 @@ void TrayApp::InitStatusBitmaps() {
     if (!hBmpRunning_)  hBmpRunning_  = CreateCircleBitmap(RGB(34, 197, 94));  // Vibrant Green
     if (!hBmpStarting_) hBmpStarting_ = CreateCircleBitmap(RGB(249, 115, 22)); // Vibrant Orange
     if (!hBmpStopping_) hBmpStopping_ = CreateCircleBitmap(RGB(249, 115, 22)); // Vibrant Orange
+    if (!hBmpMixed_)    hBmpMixed_    = CreateCircleBitmap(RGB(250, 204, 21)); // Vibrant Yellow
     if (!hBmpStopped_)  hBmpStopped_  = CreateCircleBitmap(RGB(239, 68, 68));   // Vibrant Red
 }
 
@@ -114,6 +115,7 @@ void TrayApp::CleanupStatusBitmaps() {
     if (hBmpRunning_)  { DeleteObject(hBmpRunning_);  hBmpRunning_ = nullptr; }
     if (hBmpStarting_) { DeleteObject(hBmpStarting_); hBmpStarting_ = nullptr; }
     if (hBmpStopping_) { DeleteObject(hBmpStopping_); hBmpStopping_ = nullptr; }
+    if (hBmpMixed_)    { DeleteObject(hBmpMixed_);    hBmpMixed_ = nullptr; }
     if (hBmpStopped_)  { DeleteObject(hBmpStopped_);  hBmpStopped_ = nullptr; }
 }
 
@@ -805,8 +807,9 @@ void TrayApp::BuildMenu() {
         trackedMenus_.push_back(groupTracked);
 
         // Determine aggregate group status for the first-level menu:
-        // - Orange: ANY service is changing state (Starting/Stopping) OR some (not all) are Running
+        // - Orange: ANY service is changing state (Starting/Stopping)
         // - Green:  ALL services in this group are Running
+        // - Yellow: SOME (not all) services are Running (mixed running & stopped)
         // - Red:    NONE of the services are Running or transitioning
         size_t runningCount = 0;
         size_t startingCount = 0;
@@ -824,7 +827,7 @@ void TrayApp::BuildMenu() {
         } else if (runningCount == indices.size() && !indices.empty()) {
             hGroupBmp = hBmpRunning_;      // All started -> Green
         } else if (runningCount > 0) {
-            hGroupBmp = hBmpStopping_;     // Some started -> Orange
+            hGroupBmp = hBmpMixed_;        // Mixed running & stopped -> Yellow
         }
 
         MENUITEMINFOW miiGroup{};

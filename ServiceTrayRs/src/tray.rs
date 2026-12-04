@@ -1,7 +1,7 @@
 use crate::config::{self, Config};
 use crate::icons::{
     create_circle_bitmap, create_status_tray_icon, load_base_icon, safe_delete_bitmap,
-    safe_destroy_icon, COLOR_ORANGE, COLOR_RUNNING, COLOR_STOPPED,
+    safe_destroy_icon, COLOR_MIXED, COLOR_ORANGE, COLOR_RUNNING, COLOR_STOPPED,
 };
 use crate::ipc_protocol::{
     ServiceListItem, CMD_LIST, CMD_RELOAD, CMD_RESTART, CMD_START, CMD_START_GROUP, CMD_STATUS,
@@ -91,6 +91,7 @@ struct AppContext {
 
     bmp_running: HBITMAP,
     bmp_orange: HBITMAP,
+    bmp_mixed: HBITMAP,
     bmp_stopped: HBITMAP,
 
     base_icon: windows::Win32::UI::WindowsAndMessaging::HICON,
@@ -225,6 +226,9 @@ impl AppContext {
         if self.bmp_orange.is_invalid() {
             self.bmp_orange = create_circle_bitmap(COLOR_ORANGE, 16);
         }
+        if self.bmp_mixed.is_invalid() {
+            self.bmp_mixed = create_circle_bitmap(COLOR_MIXED, 16);
+        }
         if self.bmp_stopped.is_invalid() {
             self.bmp_stopped = create_circle_bitmap(COLOR_STOPPED, 16);
         }
@@ -233,6 +237,7 @@ impl AppContext {
     fn cleanup_status_bitmaps(&mut self) {
         safe_delete_bitmap(&mut self.bmp_running);
         safe_delete_bitmap(&mut self.bmp_orange);
+        safe_delete_bitmap(&mut self.bmp_mixed);
         safe_delete_bitmap(&mut self.bmp_stopped);
     }
 
@@ -754,8 +759,9 @@ impl AppContext {
                 self.tracked_menus.push(group_tracked);
 
                 // First-level group dot rule:
-                // - Orange: any service changing state OR some (not all) running
+                // - Orange: any service changing state
                 // - Green:  all services running
+                // - Yellow: some (not all) services running (mixed running & stopped)
                 // - Red:    none running or transitioning
                 let mut running_count = 0usize;
                 let mut starting_count = 0usize;
@@ -775,7 +781,7 @@ impl AppContext {
                 } else if running_count == indices.len() && !indices.is_empty() {
                     self.bmp_running
                 } else if running_count > 0 {
-                    self.bmp_orange
+                    self.bmp_mixed
                 } else {
                     self.bmp_stopped
                 };
@@ -1232,6 +1238,7 @@ pub fn run(h_inst: HINSTANCE) -> i32 {
         h_msg_hook: HHOOK::default(),
         bmp_running: HBITMAP::default(),
         bmp_orange: HBITMAP::default(),
+        bmp_mixed: HBITMAP::default(),
         bmp_stopped: HBITMAP::default(),
         base_icon: Default::default(),
         owns_base_icon: false,

@@ -1,7 +1,7 @@
 use crate::config::{self, Config};
 use crate::icons::{
     create_circle_bitmap, create_status_tray_icon, load_base_icon, safe_delete_bitmap,
-    safe_destroy_icon, COLOR_MIXED, COLOR_ORANGE, COLOR_RUNNING, COLOR_STOPPED,
+    safe_destroy_icon, COLOR_CHANGING, COLOR_RUNNING, COLOR_STOPPED,
 };
 use crate::ipc_protocol::{
     ServiceListItem, CMD_LIST, CMD_RELOAD, CMD_RESTART, CMD_START, CMD_START_GROUP, CMD_STATUS,
@@ -90,15 +90,13 @@ struct AppContext {
     h_msg_hook: HHOOK,
 
     bmp_running: HBITMAP,
-    bmp_orange: HBITMAP,
-    bmp_mixed: HBITMAP,
+    bmp_changing: HBITMAP,
     bmp_stopped: HBITMAP,
 
     base_icon: windows::Win32::UI::WindowsAndMessaging::HICON,
     owns_base_icon: bool,
     icon_running: windows::Win32::UI::WindowsAndMessaging::HICON,
-    icon_orange: windows::Win32::UI::WindowsAndMessaging::HICON,
-    icon_mixed: windows::Win32::UI::WindowsAndMessaging::HICON,
+    icon_changing: windows::Win32::UI::WindowsAndMessaging::HICON,
     icon_stopped: windows::Win32::UI::WindowsAndMessaging::HICON,
 
     nid: NOTIFYICONDATAW,
@@ -224,11 +222,8 @@ impl AppContext {
         if self.bmp_running.is_invalid() {
             self.bmp_running = create_circle_bitmap(COLOR_RUNNING, 16);
         }
-        if self.bmp_orange.is_invalid() {
-            self.bmp_orange = create_circle_bitmap(COLOR_ORANGE, 16);
-        }
-        if self.bmp_mixed.is_invalid() {
-            self.bmp_mixed = create_circle_bitmap(COLOR_MIXED, 16);
+        if self.bmp_changing.is_invalid() {
+            self.bmp_changing = create_circle_bitmap(COLOR_CHANGING, 16);
         }
         if self.bmp_stopped.is_invalid() {
             self.bmp_stopped = create_circle_bitmap(COLOR_STOPPED, 16);
@@ -237,15 +232,14 @@ impl AppContext {
 
     fn cleanup_status_bitmaps(&mut self) {
         safe_delete_bitmap(&mut self.bmp_running);
-        safe_delete_bitmap(&mut self.bmp_orange);
-        safe_delete_bitmap(&mut self.bmp_mixed);
+        safe_delete_bitmap(&mut self.bmp_changing);
         safe_delete_bitmap(&mut self.bmp_stopped);
     }
 
     fn get_state_bitmap(&self, st: ServiceState) -> HBITMAP {
         match st {
             ServiceState::Running => self.bmp_running,
-            ServiceState::Starting | ServiceState::Stopping => self.bmp_orange,
+            ServiceState::Starting | ServiceState::Stopping => self.bmp_changing,
             ServiceState::Stopped => self.bmp_stopped,
         }
     }
@@ -257,15 +251,13 @@ impl AppContext {
         self.owns_base_icon = owns;
 
         self.icon_running = create_status_tray_icon(self.base_icon, COLOR_RUNNING, 32);
-        self.icon_orange = create_status_tray_icon(self.base_icon, COLOR_ORANGE, 32);
-        self.icon_mixed = create_status_tray_icon(self.base_icon, COLOR_MIXED, 32);
+        self.icon_changing = create_status_tray_icon(self.base_icon, COLOR_CHANGING, 32);
         self.icon_stopped = create_status_tray_icon(self.base_icon, COLOR_STOPPED, 32);
     }
 
     fn cleanup_tray_icons(&mut self) {
         safe_destroy_icon(&mut self.icon_running);
-        safe_destroy_icon(&mut self.icon_orange);
-        safe_destroy_icon(&mut self.icon_mixed);
+        safe_destroy_icon(&mut self.icon_changing);
         safe_destroy_icon(&mut self.icon_stopped);
         if self.owns_base_icon {
             safe_destroy_icon(&mut self.base_icon);
@@ -278,8 +270,7 @@ impl AppContext {
     fn get_tray_status_icon(&self, st: TrayStatus) -> windows::Win32::UI::WindowsAndMessaging::HICON {
         let icon = match st {
             TrayStatus::Running => self.icon_running,
-            TrayStatus::Starting | TrayStatus::Stopping => self.icon_orange,
-            TrayStatus::Mixed => self.icon_mixed,
+            TrayStatus::Starting | TrayStatus::Stopping => self.icon_changing,
             TrayStatus::Stopped => self.icon_stopped,
         };
         if !icon.is_invalid() {
@@ -317,14 +308,9 @@ impl AppContext {
                 TrayStatus::Stopping,
                 format!("Service Manager \u{2014} Stopping ({stopping}) | {running}/{total} running"),
             )
-        } else if running == total && total > 0 {
-            (
-                TrayStatus::Running,
-                format!("Service Manager \u{2014} {running}/{total} running"),
-            )
         } else if running > 0 {
             (
-                TrayStatus::Mixed,
+                TrayStatus::Running,
                 format!("Service Manager \u{2014} {running}/{total} running"),
             )
         } else {
@@ -768,10 +754,9 @@ impl AppContext {
                 self.tracked_menus.push(group_tracked);
 
                 // First-level group dot rule:
-                // - Orange: any service changing state
-                // - Green:  all services running
-                // - Yellow: some (not all) services running (mixed running & stopped)
-                // - Red:    none running or transitioning
+                // - Yellow: any service changing state
+                // - Green:  any service running (none changing)
+                // - Red:    none running or changing
                 let mut running_count = 0usize;
                 let mut starting_count = 0usize;
                 let mut stopping_count = 0usize;
@@ -786,11 +771,9 @@ impl AppContext {
                 }
 
                 let h_group_bmp = if starting_count > 0 || stopping_count > 0 {
-                    self.bmp_orange
-                } else if running_count == indices.len() && !indices.is_empty() {
-                    self.bmp_running
+                    self.bmp_changing
                 } else if running_count > 0 {
-                    self.bmp_mixed
+                    self.bmp_running
                 } else {
                     self.bmp_stopped
                 };
@@ -1246,14 +1229,12 @@ pub fn run(h_inst: HINSTANCE) -> i32 {
         tracked_menus: Vec::new(),
         h_msg_hook: HHOOK::default(),
         bmp_running: HBITMAP::default(),
-        bmp_orange: HBITMAP::default(),
-        bmp_mixed: HBITMAP::default(),
+        bmp_changing: HBITMAP::default(),
         bmp_stopped: HBITMAP::default(),
         base_icon: Default::default(),
         owns_base_icon: false,
         icon_running: Default::default(),
-        icon_orange: Default::default(),
-        icon_mixed: Default::default(),
+        icon_changing: Default::default(),
         icon_stopped: Default::default(),
         nid: NOTIFYICONDATAW::default(),
         tray_added: false,

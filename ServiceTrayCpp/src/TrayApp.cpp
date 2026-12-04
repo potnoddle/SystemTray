@@ -105,9 +105,8 @@ static HBITMAP CreateCircleBitmap(COLORREF color, int size = 16) {
 
 void TrayApp::InitStatusBitmaps() {
     if (!hBmpRunning_)  hBmpRunning_  = CreateCircleBitmap(RGB(34, 197, 94));  // Vibrant Green
-    if (!hBmpStarting_) hBmpStarting_ = CreateCircleBitmap(RGB(249, 115, 22)); // Vibrant Orange
-    if (!hBmpStopping_) hBmpStopping_ = CreateCircleBitmap(RGB(249, 115, 22)); // Vibrant Orange
-    if (!hBmpMixed_)    hBmpMixed_    = CreateCircleBitmap(RGB(250, 204, 21)); // Vibrant Yellow
+    if (!hBmpStarting_) hBmpStarting_ = CreateCircleBitmap(RGB(250, 204, 21)); // Vibrant Yellow
+    if (!hBmpStopping_) hBmpStopping_ = CreateCircleBitmap(RGB(250, 204, 21)); // Vibrant Yellow
     if (!hBmpStopped_)  hBmpStopped_  = CreateCircleBitmap(RGB(239, 68, 68));   // Vibrant Red
 }
 
@@ -115,7 +114,6 @@ void TrayApp::CleanupStatusBitmaps() {
     if (hBmpRunning_)  { DeleteObject(hBmpRunning_);  hBmpRunning_ = nullptr; }
     if (hBmpStarting_) { DeleteObject(hBmpStarting_); hBmpStarting_ = nullptr; }
     if (hBmpStopping_) { DeleteObject(hBmpStopping_); hBmpStopping_ = nullptr; }
-    if (hBmpMixed_)    { DeleteObject(hBmpMixed_);    hBmpMixed_ = nullptr; }
     if (hBmpStopped_)  { DeleteObject(hBmpStopped_);  hBmpStopped_ = nullptr; }
 }
 
@@ -294,9 +292,8 @@ void TrayApp::InitTrayIcons() {
     }
 
     hIconRunning_  = CreateStatusTrayIcon(hBaseIcon_, RGB(34, 197, 94));
-    hIconStarting_ = CreateStatusTrayIcon(hBaseIcon_, RGB(249, 115, 22));
-    hIconStopping_ = CreateStatusTrayIcon(hBaseIcon_, RGB(249, 115, 22));
-    hIconMixed_    = CreateStatusTrayIcon(hBaseIcon_, RGB(250, 204, 21));
+    hIconStarting_ = CreateStatusTrayIcon(hBaseIcon_, RGB(250, 204, 21));
+    hIconStopping_ = CreateStatusTrayIcon(hBaseIcon_, RGB(250, 204, 21));
     hIconStopped_  = CreateStatusTrayIcon(hBaseIcon_, RGB(239, 68, 68));
 }
 
@@ -304,7 +301,6 @@ void TrayApp::CleanupTrayIcons() {
     if (hIconRunning_)  { DestroyIcon(hIconRunning_);  hIconRunning_ = nullptr; }
     if (hIconStarting_) { DestroyIcon(hIconStarting_); hIconStarting_ = nullptr; }
     if (hIconStopping_) { DestroyIcon(hIconStopping_); hIconStopping_ = nullptr; }
-    if (hIconMixed_)    { DestroyIcon(hIconMixed_);    hIconMixed_ = nullptr; }
     if (hIconStopped_)  { DestroyIcon(hIconStopped_);  hIconStopped_ = nullptr; }
     if (hBaseIcon_ && ownsBaseIcon_) {
         DestroyIcon(hBaseIcon_);
@@ -319,7 +315,6 @@ HICON TrayApp::GetTrayStatusIcon(TrayStatus status) const {
         case TrayStatus::Running:  icon = hIconRunning_;  break;
         case TrayStatus::Starting: icon = hIconStarting_; break;
         case TrayStatus::Stopping: icon = hIconStopping_; break;
-        case TrayStatus::Mixed:    icon = hIconMixed_;    break;
         case TrayStatus::Stopped:
         default:                   icon = hIconStopped_;  break;
     }
@@ -346,11 +341,8 @@ void TrayApp::UpdateTrayIcon(bool force) {
     } else if (stopping > 0) {
         status = TrayStatus::Stopping;
         tip << L"Service Manager \u2014 Stopping (" << stopping << L") | " << running << L"/" << total << L" running";
-    } else if (running == total && total > 0) {
-        status = TrayStatus::Running;
-        tip << L"Service Manager \u2014 " << running << L"/" << total << L" running";
     } else if (running > 0) {
-        status = TrayStatus::Mixed;
+        status = TrayStatus::Running;
         tip << L"Service Manager \u2014 " << running << L"/" << total << L" running";
     } else {
         status = TrayStatus::Stopped;
@@ -813,10 +805,9 @@ void TrayApp::BuildMenu() {
         trackedMenus_.push_back(groupTracked);
 
         // Determine aggregate group status for the first-level menu:
-        // - Orange: ANY service is changing state (Starting/Stopping)
-        // - Green:  ALL services in this group are Running
-        // - Yellow: SOME (not all) services are Running (mixed running & stopped)
-        // - Red:    NONE of the services are Running or transitioning
+        // - Yellow: ANY service is changing state (Starting/Stopping)
+        // - Green:  ANY service is Running (none changing)
+        // - Red:    NONE of the services are Running or changing
         size_t runningCount = 0;
         size_t startingCount = 0;
         size_t stoppingCount = 0;
@@ -827,13 +818,11 @@ void TrayApp::BuildMenu() {
             if (st == ServiceState::Stopping) stoppingCount++;
         }
 
-        HBITMAP hGroupBmp = hBmpStopped_; // None started
+        HBITMAP hGroupBmp = hBmpStopped_; // None started -> Red
         if (startingCount > 0 || stoppingCount > 0) {
-            hGroupBmp = hBmpStopping_;     // Changing state -> Orange
-        } else if (runningCount == indices.size() && !indices.empty()) {
-            hGroupBmp = hBmpRunning_;      // All started -> Green
+            hGroupBmp = hBmpStarting_;     // Changing state -> Yellow
         } else if (runningCount > 0) {
-            hGroupBmp = hBmpMixed_;        // Mixed running & stopped -> Yellow
+            hGroupBmp = hBmpRunning_;      // Any started -> Green
         }
 
         MENUITEMINFOW miiGroup{};
@@ -1153,8 +1142,7 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
         std::ostringstream ss;
         ss << "{\"status\":\"ok\",\"traffic_light\":\"" 
            << (lastTrayStatus_ == TrayStatus::Running ? "green" :
-               lastTrayStatus_ == TrayStatus::Mixed ? "yellow" :
-               (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "orange" : "red")
+               (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "yellow" : "red")
            << "\",\"services\":[";
 
         for (size_t i = 0; i < config_.services.size(); ++i) {
@@ -1186,8 +1174,7 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
         std::ostringstream ss;
         ss << "{\"status\":\"ok\",\"traffic_light\":\""
            << (lastTrayStatus_ == TrayStatus::Running ? "green" :
-               lastTrayStatus_ == TrayStatus::Mixed ? "yellow" :
-               (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "orange" : "red")
+               (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "yellow" : "red")
            << "\",\"total\":" << config_.services.size()
            << ",\"running\":" << running
            << ",\"starting\":" << starting

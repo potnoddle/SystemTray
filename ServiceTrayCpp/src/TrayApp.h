@@ -46,7 +46,6 @@ private:
         Stopped,
         Starting,
         Stopping,
-        Mixed,
         Running
     };
 
@@ -77,7 +76,6 @@ private:
     HBITMAP hBmpRunning_ = nullptr;
     HBITMAP hBmpStarting_ = nullptr;
     HBITMAP hBmpStopping_ = nullptr;
-    HBITMAP hBmpMixed_ = nullptr;
     HBITMAP hBmpStopped_ = nullptr;
     void InitStatusBitmaps();
     void CleanupStatusBitmaps();
@@ -89,7 +87,6 @@ private:
     HICON hIconRunning_ = nullptr;
     HICON hIconStarting_ = nullptr;
     HICON hIconStopping_ = nullptr;
-    HICON hIconMixed_ = nullptr;
     HICON hIconStopped_ = nullptr;
     TrayStatus lastTrayStatus_ = TrayStatus::Stopped;
     std::wstring lastTrayTooltip_;

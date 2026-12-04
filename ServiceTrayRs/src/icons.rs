@@ -12,10 +12,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ICONINFO, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE,
 };
 
-pub const COLOR_RUNNING: (u8, u8, u8) = (34, 197, 94);  // Vibrant Green
-pub const COLOR_ORANGE: (u8, u8, u8) = (249, 115, 22);  // Vibrant Orange
-pub const COLOR_MIXED: (u8, u8, u8) = (250, 204, 21);   // Vibrant Yellow
-pub const COLOR_STOPPED: (u8, u8, u8) = (239, 68, 68);  // Vibrant Red
+pub const COLOR_RUNNING: (u8, u8, u8) = (34, 197, 94);   // Vibrant Green
+pub const COLOR_CHANGING: (u8, u8, u8) = (250, 204, 21); // Vibrant Yellow
+pub const COLOR_STOPPED: (u8, u8, u8) = (239, 68, 68);   // Vibrant Red
 
 pub fn create_circle_bitmap(rgb: (u8, u8, u8), size: i32) -> HBITMAP {
     unsafe {

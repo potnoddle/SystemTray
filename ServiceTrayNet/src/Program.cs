@@ -51,8 +51,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private static extern bool DestroyIcon(IntPtr hIcon);
 
     private static readonly Color ColorRunning  = Color.FromArgb(34, 197, 94);  // Vibrant Green
-    private static readonly Color ColorOrange   = Color.FromArgb(249, 115, 22); // Vibrant Orange
-    private static readonly Color ColorMixed    = Color.FromArgb(250, 204, 21); // Vibrant Yellow
+    private static readonly Color ColorChanging = Color.FromArgb(250, 204, 21); // Vibrant Yellow
     private static readonly Color ColorStopped  = Color.FromArgb(239, 68, 68);  // Vibrant Red
 
     private readonly NotifyIcon _trayIcon;
@@ -66,18 +65,15 @@ public sealed class TrayApplicationContext : ApplicationContext
     private NamedPipeServer? _pipeServer;
 
     private Bitmap? _bmpRunning;
-    private Bitmap? _bmpOrange;
-    private Bitmap? _bmpMixed;
+    private Bitmap? _bmpChanging;
     private Bitmap? _bmpStopped;
 
     private Icon? _baseIcon;
     private Icon? _iconRunning;
-    private Icon? _iconOrange;
-    private Icon? _iconMixed;
+    private Icon? _iconChanging;
     private Icon? _iconStopped;
     private IntPtr _hIconRunning = IntPtr.Zero;
-    private IntPtr _hIconOrange = IntPtr.Zero;
-    private IntPtr _hIconMixed = IntPtr.Zero;
+    private IntPtr _hIconChanging = IntPtr.Zero;
     private IntPtr _hIconStopped = IntPtr.Zero;
 
     private TrayStatus _lastTrayStatus = TrayStatus.Stopped;
@@ -138,10 +134,9 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void InitStatusBitmaps()
     {
-        _bmpRunning ??= CreateCircleBitmap(ColorRunning, 16);
-        _bmpOrange  ??= CreateCircleBitmap(ColorOrange, 16);
-        _bmpMixed   ??= CreateCircleBitmap(ColorMixed, 16);
-        _bmpStopped ??= CreateCircleBitmap(ColorStopped, 16);
+        _bmpRunning  ??= CreateCircleBitmap(ColorRunning, 16);
+        _bmpChanging ??= CreateCircleBitmap(ColorChanging, 16);
+        _bmpStopped  ??= CreateCircleBitmap(ColorStopped, 16);
     }
 
     private static Bitmap CreateCircleBitmap(Color color, int size = 16)
@@ -161,8 +156,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private Bitmap GetStateBitmap(ServiceState state) => state switch
     {
         ServiceState.Running  => _bmpRunning!,
-        ServiceState.Starting => _bmpOrange!,
-        ServiceState.Stopping => _bmpOrange!,
+        ServiceState.Starting => _bmpChanging!,
+        ServiceState.Stopping => _bmpChanging!,
         _                     => _bmpStopped!
     };
 
@@ -187,10 +182,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             _baseIcon = SystemIcons.Application;
         }
 
-        (_iconRunning, _hIconRunning) = CreateStatusTrayIcon(_baseIcon, ColorRunning, 32);
-        (_iconOrange,  _hIconOrange)  = CreateStatusTrayIcon(_baseIcon, ColorOrange, 32);
-        (_iconMixed,   _hIconMixed)   = CreateStatusTrayIcon(_baseIcon, ColorMixed, 32);
-        (_iconStopped, _hIconStopped) = CreateStatusTrayIcon(_baseIcon, ColorStopped, 32);
+        (_iconRunning,  _hIconRunning)  = CreateStatusTrayIcon(_baseIcon, ColorRunning, 32);
+        (_iconChanging, _hIconChanging) = CreateStatusTrayIcon(_baseIcon, ColorChanging, 32);
+        (_iconStopped,  _hIconStopped)  = CreateStatusTrayIcon(_baseIcon, ColorStopped, 32);
     }
 
     private static (Icon icon, IntPtr handle) CreateStatusTrayIcon(Icon baseIcon, Color dotColor, int size = 32)
@@ -233,15 +227,13 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void CleanupTrayIcons()
     {
-        _iconRunning?.Dispose(); _iconRunning = null;
-        _iconOrange?.Dispose();  _iconOrange = null;
-        _iconMixed?.Dispose();   _iconMixed = null;
-        _iconStopped?.Dispose(); _iconStopped = null;
+        _iconRunning?.Dispose();  _iconRunning = null;
+        _iconChanging?.Dispose(); _iconChanging = null;
+        _iconStopped?.Dispose();  _iconStopped = null;
 
-        if (_hIconRunning != IntPtr.Zero) { DestroyIcon(_hIconRunning); _hIconRunning = IntPtr.Zero; }
-        if (_hIconOrange  != IntPtr.Zero) { DestroyIcon(_hIconOrange);  _hIconOrange = IntPtr.Zero; }
-        if (_hIconMixed   != IntPtr.Zero) { DestroyIcon(_hIconMixed);   _hIconMixed = IntPtr.Zero; }
-        if (_hIconStopped != IntPtr.Zero) { DestroyIcon(_hIconStopped); _hIconStopped = IntPtr.Zero; }
+        if (_hIconRunning  != IntPtr.Zero) { DestroyIcon(_hIconRunning);  _hIconRunning = IntPtr.Zero; }
+        if (_hIconChanging != IntPtr.Zero) { DestroyIcon(_hIconChanging); _hIconChanging = IntPtr.Zero; }
+        if (_hIconStopped  != IntPtr.Zero) { DestroyIcon(_hIconStopped);  _hIconStopped = IntPtr.Zero; }
 
         _baseIcon?.Dispose();
         _baseIcon = null;
@@ -249,11 +241,10 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private Icon GetTrayStatusIcon(TrayStatus status) => status switch
     {
-        TrayStatus.Running  => _iconRunning ?? _baseIcon ?? SystemIcons.Application,
-        TrayStatus.Starting => _iconOrange  ?? _baseIcon ?? SystemIcons.Application,
-        TrayStatus.Stopping => _iconOrange  ?? _baseIcon ?? SystemIcons.Application,
-        TrayStatus.Mixed    => _iconMixed   ?? _baseIcon ?? SystemIcons.Application,
-        _                   => _iconStopped ?? _baseIcon ?? SystemIcons.Application
+        TrayStatus.Running  => _iconRunning  ?? _baseIcon ?? SystemIcons.Application,
+        TrayStatus.Starting => _iconChanging ?? _baseIcon ?? SystemIcons.Application,
+        TrayStatus.Stopping => _iconChanging ?? _baseIcon ?? SystemIcons.Application,
+        _                   => _iconStopped  ?? _baseIcon ?? SystemIcons.Application
     };
 
     private void UpdateTrayIcon(bool force = false)
@@ -282,14 +273,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             status = TrayStatus.Stopping;
             tip = $"Service Manager \u2014 Stopping ({stopping}) | {running}/{total} running";
         }
-        else if (running == total && total > 0)
-        {
-            status = TrayStatus.Running;
-            tip = $"Service Manager \u2014 {running}/{total} running";
-        }
         else if (running > 0)
         {
-            status = TrayStatus.Mixed;
+            status = TrayStatus.Running;
             tip = $"Service Manager \u2014 {running}/{total} running";
         }
         else
@@ -486,22 +472,17 @@ services:
             }
 
             // First-level group dot rule:
-            // - Orange: any service changing state
-            // - Green:  all services running
-            // - Yellow: some (not all) services running (mixed running & stopped)
+            // - Yellow: any service changing state
+            // - Green:  any service running (none changing)
             // - Red:    none running or changing
             Bitmap groupBmp = _bmpStopped!;
             if (startingCount > 0 || stoppingCount > 0)
             {
-                groupBmp = _bmpOrange!;
-            }
-            else if (runningCount == indices.Count && indices.Count > 0)
-            {
-                groupBmp = _bmpRunning!;
+                groupBmp = _bmpChanging!;
             }
             else if (runningCount > 0)
             {
-                groupBmp = _bmpMixed!;
+                groupBmp = _bmpRunning!;
             }
 
             var groupItem = new ToolStripMenuItem(title, groupBmp);
@@ -900,9 +881,8 @@ services:
             string TrafficLightString(TrayStatus ts) => ts switch
             {
                 TrayStatus.Running  => "green",
-                TrayStatus.Mixed    => "yellow",
-                TrayStatus.Starting => "orange",
-                TrayStatus.Stopping => "orange",
+                TrayStatus.Starting => "yellow",
+                TrayStatus.Stopping => "yellow",
                 _                   => "red"
             };
 
@@ -1031,8 +1011,7 @@ services:
             _trayIcon.Dispose();
 
             _bmpRunning?.Dispose();
-            _bmpOrange?.Dispose();
-            _bmpMixed?.Dispose();
+            _bmpChanging?.Dispose();
             _bmpStopped?.Dispose();
 
             CleanupTrayIcons();

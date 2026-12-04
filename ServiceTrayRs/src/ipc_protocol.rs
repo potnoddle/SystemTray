@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub const PIPE_NAME: &str = r"\\.\pipe\ServiceManager";
 
 pub const CMD_LIST: &str = "list";
+pub const CMD_GET_SERVICE: &str = "get_service";
 pub const CMD_START: &str = "start";
 pub const CMD_STOP: &str = "stop";
 pub const CMD_RESTART: &str = "restart";

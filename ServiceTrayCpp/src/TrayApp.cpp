@@ -1138,6 +1138,7 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
     LOG_INFO("IPC Action received: " + action);
 
     if (action == "list") {
+        std::string filterGroup = JsonHelper::GetStringField(reqJson, "group");
         std::lock_guard<std::mutex> lock(dataMutex_);
         std::ostringstream ss;
         ss << "{\"status\":\"ok\",\"traffic_light\":\"" 
@@ -1145,9 +1146,12 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
                (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "yellow" : "red")
            << "\",\"services\":[";
 
+        bool first = true;
         for (size_t i = 0; i < config_.services.size(); ++i) {
-            if (i > 0) ss << ",";
             const auto& s = config_.services[i];
+            if (!filterGroup.empty() && s.group != filterGroup) continue;
+            if (!first) ss << ",";
+            first = false;
             ServiceState st = (i < states_.size()) ? states_[i].state : ServiceState::Stopped;
             std::string stStr = (st == ServiceState::Running ? "Running" :
                                  st == ServiceState::Starting ? "Starting" :
@@ -1161,6 +1165,30 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
         }
         ss << "]}";
         return ss.str();
+    }
+    else if (action == "get_service") {
+        std::string target = JsonHelper::GetStringField(reqJson, "service");
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        for (size_t i = 0; i < config_.services.size(); ++i) {
+            const auto& s = config_.services[i];
+            if (s.name == target) {
+                ServiceState st = (i < states_.size()) ? states_[i].state : ServiceState::Stopped;
+                std::string stStr = (st == ServiceState::Running ? "Running" :
+                                     st == ServiceState::Starting ? "Starting" :
+                                     st == ServiceState::Stopping ? "Stopping" : "Stopped");
+                std::ostringstream ss;
+                ss << "{\"status\":\"ok\",\"service\":{"
+                   << "\"name\":\"" << JsonHelper::Escape(s.name) << "\""
+                   << ",\"group\":\"" << JsonHelper::Escape(s.group) << "\""
+                   << ",\"state\":\"" << stStr << "\""
+                   << ",\"port\":" << s.checkPort
+                   << ",\"process\":\"" << JsonHelper::Escape(s.checkProcess) << "\""
+                   << ",\"open\":\"" << JsonHelper::Escape(s.open) << "\"}}";
+                return ss.str();
+            }
+        }
+        LOG_WARN("IPC get_service requested for unknown service: " + target);
+        return "{\"status\":\"error\",\"error\":\"Service not found: " + JsonHelper::Escape(target) + "\"}";
     }
     else if (action == "status") {
         std::lock_guard<std::mutex> lock(dataMutex_);

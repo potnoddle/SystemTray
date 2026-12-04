@@ -9,6 +9,7 @@ inline const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\ServiceManager";
 
 // Action commands supported over the Named Pipe
 inline const char* CMD_LIST        = "list";
+inline const char* CMD_GET_SERVICE = "get_service";
 inline const char* CMD_START       = "start";
 inline const char* CMD_STOP        = "stop";
 inline const char* CMD_RESTART     = "restart";

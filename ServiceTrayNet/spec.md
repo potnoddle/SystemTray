@@ -2,144 +2,79 @@
 
 ## 1. Purpose
 
-Provide a minimal-footprint Windows system-tray utility that lets the user start and stop arbitrary services / processes / scripts via a context menu. All configuration is externalized in a YAML file so that services can be added or removed without recompilation.
+Provide a minimal-footprint Windows system-tray utility that lets the user start and stop arbitrary services, processes, Docker containers, and scripts via a context menu, CLI, Named Pipe IPC, or native MCP server. All configuration is externalized in `services.yaml`.
 
 ## 2. Target Platform
 
 - Windows 10 version 1809+ / Windows 11
-- .NET 8 (windows desktop)
-- x64 (primary); AnyCPU also acceptable
+- .NET 8 (`net8.0-windows`)
+- ARM64 (`win-arm64`) and x64 (`win-x64`)
 
 ## 3. Functional Requirements
 
-### 3.1 System Tray
+### 3.1 System Tray & Traffic-Light Rules
 
-- Application runs with no main window (WinExe + ApplicationContext).
-- Displays a single NotifyIcon in the notification area.
-- Icon is loaded from `app.ico` if present; otherwise falls back to a system icon.
-- Tooltip text: “ServiceTrayNet”.
+- Application runs with no main window (`WinExe` + `ApplicationContext`).
+- Displays a single `NotifyIcon` using `gear.ico` composited with a 32×32 traffic-light status badge:
+  - **Yellow (`RGB(250, 204, 21)`)**: Any service is changing state (`Starting` or `Stopping`)
+  - **Green (`RGB(34, 197, 94)`)**: Any service is `Running` (and none are changing state)
+  - **Red (`RGB(239, 68, 68)`)**: All services are `Stopped`
+- Dynamic tooltip showing live running/transitioning counts.
+- Left-click and right-click open the context menu.
 
 ### 3.2 Context Menu
 
-Right-click (or configured activation) shows a context menu containing:
+- Ungrouped services appear as top-level items with live 16×16 colored dot icons and `Start` / `Stop` / `Open Web UI` submenus (clicking a service row toggles Start/Stop).
+- Grouped services appear under a first-level group item whose dot follows the same 3-color rule (Yellow = any changing, Green = any running, Red = none running), expanding to:
+  - individual services of that group
+  - separator
+  - `Start all`
+  - `Stop all`
+- Additional items: `Reload config`, `Open config folder`, `Exit`.
 
-1. One menu item per ungrouped service.  
-   Each expands to **Start** and **Stop**.
+### 3.3 Configuration & Monitoring
 
-2. One top-level item per defined group.  
-   Each group expands to:
-   - ▶ Start all (group-name)
-   - ■ Stop all (group-name)
-   - separator
-   - individual services of that group (each with Start / Stop)
-
-3. Separator
-
-4. **Reload config** – re-reads the YAML and rebuilds the menu without restarting the process.
-
-5. **Open config folder** – opens Explorer at the directory containing the active `services.yaml`.
-
-6. Separator
-
-7. **Exit** – hides the icon and terminates the application.
-
-### 3.3 Configuration
-
-- File name: `services.yaml`
+- File name: `services.yaml` (fallback template: `config\services.default.yaml`).
 - Search order:
   1. Same directory as the executable
   2. `config\services.yaml` relative to the executable
-- If the file is missing on first run, a sample configuration is written automatically.
-- Format: YAML (camelCase keys preferred, but YamlDotNet is tolerant).
+- Background polling every 1.5 seconds via TCP port check (`127.0.0.1:check_port`, 80ms timeout) and process check (`check_process`).
+- Supports `open`, `auto_open`, and `requires_docker` (90s Docker timeout + cascading `Starting` state).
 
-#### Schema
+### 3.4 Named Pipe IPC, CLI & Native MCP Server
 
-```yaml
-services:
-  - name: string          # required – display name
-    start: string         # command executed on Start
-    stop: string          # command executed on Stop
-    group: string         # optional – group key
+- **Named Pipe**: `\\.\pipe\ServiceManager` (`PipeTransmissionMode.Message`) supporting `list` (with optional `group` filter), `get_service`, `status`, `start`, `stop`, `restart`, `start_group`, `stop_group`, `reload`.
+- **CLI**: `--list`, `--status`, `--start <name>`, `--stop <name>`, `--restart <name>`, `--start-group <group>`, `--stop-group <group>`, `--reload`, `--json`, `--mcp`, `-h/--help`.
+- **MCP (`--mcp`)**: JSON-RPC 2.0 over stdin/stdout exposing `list_services`, `start_service`, `stop_service`, `restart_service`, `get_service_status`, `start_group`, and `stop_group`.
 
-groups:                     # optional
-  <group-key>:
-    description: string     # nicer title shown in the menu
-```
+### 3.5 Single Instance & Logging
 
-### 3.4 Command Execution
+- Named mutex `ServiceManager_SingleInstance` prevents duplicate tray instances.
+- Thread-safe rotating 5 MB logger (`service_manager.log` → `service_manager.log.old`).
 
-- Commands are launched with:
-  ```
-  cmd.exe /c <command>
-  ```
-- `CreateNoWindow = true`
-- Working directory = application base directory
-- Execution is asynchronous (does not block the UI thread)
-- Failures surface as balloon-tip notifications
+## 4. Dependencies
 
-### 3.5 Groups
+| Package    | Version | Purpose              |
+|------------|---------|----------------------|
+| YamlDotNet | 16.x    | YAML deserialization |
 
-- A service belongs to a group when the `group` field is non-empty.
-- Group ordering follows the order of first appearance in the `services` list.
-- “Start all” / “Stop all” iterate the services that currently belong to that group and execute the corresponding command for each.
-
-## 4. Non-Functional Requirements
-
-- Startup time < 1 s on a typical machine
-- Idle memory footprint as low as practical for a .NET WinForms tray app
-- No network activity
-- No telemetry
-- Single-file publish supported (`PublishSingleFile=true`)
-- Framework-dependent deployment preferred for smallest size; self-contained also possible
-
-## 5. Dependencies
-
-| Package     | Version | Purpose              |
-|-------------|---------|----------------------|
-| YamlDotNet  | 16.x    | YAML deserialization |
-
-No other third-party packages.
-
-## 6. Build & Publish
-
-```bash
-dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o publish
-```
-
-Resulting layout:
-
-```
-publish/
-  ServiceTrayNet.exe
-  services.yaml          (or config/services.yaml)
-  app.ico                 (optional)
-```
-
-## 7. Error Handling
-
-- Missing config → sample is created + warning dialog
-- Invalid YAML → error dialog, empty menu
-- Command launch failure → balloon tip with exception message
-- Non-zero exit codes are currently ignored (can be extended later)
-
-## 8. Future Extension Points (out of scope for v1)
-
-- Live status checking and check-marks / colored icons
-- Elevated command execution (UAC)
-- Notifications on success/failure (currently minimal)
-- Hot-key support
-- Multiple config profiles
-
-## 9. File Layout of Distribution
+## 5. File Layout
 
 ```
 ServiceTrayNet/
 ├── README.md
 ├── spec.md
 ├── ServiceTrayNet.csproj
-├── app.ico                 (optional placeholder)
+├── gear.ico
 ├── config/
-│   └── services.yaml
+│   └── services.default.yaml
 └── src/
+    ├── CliHandler.cs
+    ├── IpcProtocol.cs
+    ├── Logger.cs
+    ├── McpServer.cs
+    ├── Models.cs
+    ├── NamedPipeClient.cs
+    ├── NamedPipeServer.cs
     └── Program.cs
 ```

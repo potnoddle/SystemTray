@@ -4,8 +4,8 @@ Native Rust Windows system-tray application for starting and stopping services, 
 
 ## Features
 
-- Native Win32 system-tray icon with live RAG traffic-light status badge (Green = running, Orange = starting/stopping, Red = all stopped) and dynamic hover tooltip
-- Left/right-click context menu with live service & group status dots (Green = all running, Orange = some running or changing state, Red = all stopped)
+- Native Win32 system-tray icon with live RAG traffic-light status badge (Green = any running, Yellow = changing state, Red = all stopped) and dynamic hover tooltip
+- Left/right-click context menu with live service & group status dots (Green = any running, Yellow = changing state, Red = all stopped)
 - Individual **Start / Stop / Open Web UI** per service (clicking a service toggles Start/Stop)
 - Named groups with **Start all / Stop all**
 - **Windows Named Pipe IPC (`\\.\pipe\ServiceManager`)** for fast, zero-port local control

@@ -6,6 +6,7 @@ public static class IpcProtocol
     public const string FullPipePath = @"\\.\pipe\ServiceManager";
 
     public const string CmdList       = "list";
+    public const string CmdGetService = "get_service";
     public const string CmdStart      = "start";
     public const string CmdStop       = "stop";
     public const string CmdRestart    = "restart";

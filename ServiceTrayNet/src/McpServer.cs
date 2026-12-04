@@ -104,8 +104,10 @@ public static class McpServer
 
         return toolName switch
         {
-            "list_services"      => "{\"action\":\"list\"}",
-            "get_service_status" => "{\"action\":\"list\"}",
+            "list_services"      => string.IsNullOrEmpty(GetArg("group"))
+                                        ? "{\"action\":\"list\"}"
+                                        : JsonSerializer.Serialize(new { action = "list", group = GetArg("group") }),
+            "get_service_status" => JsonSerializer.Serialize(new { action = "get_service", service = GetArg("name") }),
             "start_service"      => JsonSerializer.Serialize(new { action = "start", service = GetArg("name") }),
             "stop_service"       => JsonSerializer.Serialize(new { action = "stop", service = GetArg("name") }),
             "restart_service"    => JsonSerializer.Serialize(new { action = "restart", service = GetArg("name") }),

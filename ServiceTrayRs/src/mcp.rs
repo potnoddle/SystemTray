@@ -176,7 +176,15 @@ pub fn run_stdio_server() -> i32 {
                 let get_arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
 
                 let pipe_req = match tool_name {
-                    "list_services" | "get_service_status" => json!({ "action": "list" }),
+                    "list_services" => {
+                        let group = get_arg("group");
+                        if group.is_empty() {
+                            json!({ "action": "list" })
+                        } else {
+                            json!({ "action": "list", "group": group })
+                        }
+                    }
+                    "get_service_status" => json!({ "action": "get_service", "service": get_arg("name") }),
                     "start_service" => json!({ "action": "start", "service": get_arg("name") }),
                     "stop_service" => json!({ "action": "stop", "service": get_arg("name") }),
                     "restart_service" => json!({ "action": "restart", "service": get_arg("name") }),

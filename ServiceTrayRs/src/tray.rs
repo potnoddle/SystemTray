@@ -4,8 +4,8 @@ use crate::icons::{
     safe_destroy_icon, COLOR_CHANGING, COLOR_RUNNING, COLOR_STOPPED,
 };
 use crate::ipc_protocol::{
-    ServiceListItem, CMD_LIST, CMD_RELOAD, CMD_RESTART, CMD_START, CMD_START_GROUP, CMD_STATUS,
-    CMD_STOP, CMD_STOP_GROUP,
+    ServiceListItem, CMD_GET_SERVICE, CMD_LIST, CMD_RELOAD, CMD_RESTART, CMD_START,
+    CMD_START_GROUP, CMD_STATUS, CMD_STOP, CMD_STOP_GROUP,
 };
 use crate::logger;
 use crate::monitor::{check_service_running, RuntimeServiceState, ServiceState, TrayStatus};
@@ -946,6 +946,7 @@ fn handle_ipc_request(shared: &Arc<Mutex<SharedState>>, hwnd: HWND, req_json: &s
                 .services
                 .iter()
                 .enumerate()
+                .filter(|(_, s)| req.group.is_empty() || s.group == req.group)
                 .map(|(i, s)| {
                     let st = guard
                         .states
@@ -969,6 +970,42 @@ fn handle_ipc_request(shared: &Arc<Mutex<SharedState>>, hwnd: HWND, req_json: &s
                 "services": items
             })
             .to_string()
+        }
+        CMD_GET_SERVICE => {
+            let guard = shared.lock().unwrap();
+            if let Some((i, s)) = guard
+                .config
+                .services
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.name == req.service)
+            {
+                let st = guard
+                    .states
+                    .get(i)
+                    .map(|r| r.state)
+                    .unwrap_or(ServiceState::Stopped);
+                let item = ServiceListItem {
+                    name: s.name.clone(),
+                    group: s.group.clone(),
+                    state: st.as_str().to_string(),
+                    port: s.check_port,
+                    process: s.check_process.clone(),
+                    open: s.open.clone(),
+                };
+                json!({
+                    "status": "ok",
+                    "service": item
+                })
+                .to_string()
+            } else {
+                logger::warn(&format!("IPC get_service requested for unknown service: {}", req.service));
+                json!({
+                    "status": "error",
+                    "error": format!("Service not found: {}", req.service)
+                })
+                .to_string()
+            }
         }
         CMD_STATUS => {
             let guard = shared.lock().unwrap();

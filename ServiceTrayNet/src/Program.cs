@@ -336,7 +336,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         catch (Exception ex)
         {
             Logger.Instance.Error($"Failed to load config '{_configPath}': {ex.Message}");
-            _trayIcon?.ShowBalloonTip(4000, "Service Manager", $"Failed to load services.yaml:\n{ex.Message}", ToolTipIcon.Error);
         }
     }
 
@@ -888,12 +887,52 @@ services:
 
             if (action == IpcProtocol.CmdList)
             {
+                string filterGroup = root.TryGetProperty("group", out var gProp) ? gProp.GetString() ?? "" : "";
                 lock (_dataLock)
                 {
-                    var items = _config.Services.Select((s, i) =>
+                    var items = _config.Services
+                        .Select((s, i) => (s, i))
+                        .Where(x => string.IsNullOrEmpty(filterGroup) || x.s.Group == filterGroup)
+                        .Select(x =>
+                        {
+                            var st = x.i < _states.Count ? _states[x.i].State : ServiceState.Stopped;
+                            return new
+                            {
+                                name = x.s.Name,
+                                group = x.s.Group,
+                                state = st.ToString(),
+                                port = x.s.CheckPort,
+                                process = x.s.CheckProcess,
+                                open = x.s.Open
+                            };
+                        });
+
+                    return JsonSerializer.Serialize(new
                     {
-                        var st = i < _states.Count ? _states[i].State : ServiceState.Stopped;
-                        return new
+                        status = "ok",
+                        traffic_light = TrafficLightString(_lastTrayStatus),
+                        services = items
+                    });
+                }
+            }
+            else if (action == IpcProtocol.CmdGetService)
+            {
+                string target = root.TryGetProperty("service", out var sProp) ? sProp.GetString() ?? "" : "";
+                lock (_dataLock)
+                {
+                    int idx = _config.Services.FindIndex(s => s.Name == target);
+                    if (idx < 0)
+                    {
+                        Logger.Instance.Warn($"IPC get_service requested for unknown service: {target}");
+                        return JsonSerializer.Serialize(new { status = "error", error = $"Service not found: {target}" });
+                    }
+
+                    var s = _config.Services[idx];
+                    var st = idx < _states.Count ? _states[idx].State : ServiceState.Stopped;
+                    return JsonSerializer.Serialize(new
+                    {
+                        status = "ok",
+                        service = new
                         {
                             name = s.Name,
                             group = s.Group,
@@ -901,14 +940,7 @@ services:
                             port = s.CheckPort,
                             process = s.CheckProcess,
                             open = s.Open
-                        };
-                    });
-
-                    return JsonSerializer.Serialize(new
-                    {
-                        status = "ok",
-                        traffic_light = TrafficLightString(_lastTrayStatus),
-                        services = items
+                        }
                     });
                 }
             }

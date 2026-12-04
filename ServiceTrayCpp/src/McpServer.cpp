@@ -98,7 +98,12 @@ int RunStdioServer() {
             std::string pipeReq;
 
             if (toolName == "list_services") {
-                pipeReq = "{\"action\":\"list\"}";
+                std::string group = JsonHelper::GetStringField(argsBlock, "group");
+                if (!group.empty()) {
+                    pipeReq = "{\"action\":\"list\",\"group\":\"" + JsonHelper::Escape(group) + "\"}";
+                } else {
+                    pipeReq = "{\"action\":\"list\"}";
+                }
             }
             else if (toolName == "start_service") {
                 std::string target = JsonHelper::GetStringField(argsBlock, "name");
@@ -114,7 +119,7 @@ int RunStdioServer() {
             }
             else if (toolName == "get_service_status") {
                 std::string target = JsonHelper::GetStringField(argsBlock, "name");
-                pipeReq = "{\"action\":\"list\"}";
+                pipeReq = "{\"action\":\"get_service\",\"service\":\"" + JsonHelper::Escape(target) + "\"}";
             }
             else if (toolName == "start_group") {
                 std::string group = JsonHelper::GetStringField(argsBlock, "group");

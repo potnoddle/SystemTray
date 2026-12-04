@@ -6,9 +6,9 @@ Written in modern C++17 using only the Win32 API. No .NET runtime, no Qt, no Ele
 
 ## Features
 
-- Native system-tray icon with live RAG traffic-light status badge (Green = running, Amber = starting, Orange = stopping, Red = all stopped) and dynamic hover tooltip
-- Left/right-click context menu with live service state dots
-- Individual **Start / Stop** per service
+- Native system-tray icon with live RAG traffic-light status badge (Green = any running, Yellow = changing state, Red = all stopped) and dynamic hover tooltip
+- Left/right-click context menu with live service & group status dots (Green = any running, Yellow = changing state, Red = all stopped)
+- Individual **Start / Stop / Open Web UI** per service (clicking a service toggles Start/Stop)
 - Named groups with **Start all / Stop all**
 - **Windows Named Pipe IPC (`\\.\pipe\ServiceManager`)** for fast, zero-port local control
 - **Command-Line Interface (CLI)**: control services directly via `ServiceManager.exe --list`, `--start`, `--stop`, `--status`, etc.

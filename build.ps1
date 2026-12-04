@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    Builds SystemTray projects (ServiceTrayCpp and/or ServiceTrayNet).
+    Builds SystemTray projects (ServiceTrayCpp, ServiceTrayNet, and/or ServiceTrayRs).
 .DESCRIPTION
     Auto-detects the host platform (ARM64 vs x64) unless an explicit target
     architecture is passed with -Arch.
 .PARAMETER Project
-    Which project to build: Cpp, Net, or All. Default: Cpp.
+    Which project to build: Cpp, Net, Rust, or All. Default: Cpp.
 .PARAMETER Arch
     Target architecture: auto (default, checks current platform), arm64, or x64.
 .PARAMETER Config
@@ -24,7 +24,7 @@
 #>
 [CmdletBinding()]
 param (
-    [ValidateSet('Cpp', 'Net', 'All')]
+    [ValidateSet('Cpp', 'Net', 'Rust', 'All')]
     [string]$Project = 'Cpp',
 
     [ValidateSet('auto', 'arm64', 'x64')]
@@ -183,6 +183,86 @@ function Build-ServiceTrayNet([string]$arch, [string]$cfg) {
 }
 
 # -------------------------------------------------------------------------
+# Build ServiceTrayRs (Rust)
+# -------------------------------------------------------------------------
+function Build-ServiceTrayRust([string]$arch, [string]$cfg) {
+    Write-Host "`n--- Building ServiceTrayRs ($arch, $cfg) ---" -ForegroundColor Green
+
+    $cargoCmd = Get-Command cargo.exe -ErrorAction SilentlyContinue
+    if (-not $cargoCmd) {
+        throw "cargo.exe not found on PATH. Please install Rust from https://rustup.rs/."
+    }
+
+    $hasMsvcLink = $null -ne (Get-Command link.exe -ErrorAction SilentlyContinue)
+    $prevToolchain = $env:RUSTUP_TOOLCHAIN
+    $rustTarget = if ($arch -eq 'arm64') {
+        if (-not $hasMsvcLink -and (Test-Path "C:\msys64\clangarm64\bin")) {
+            Write-Host "Using MSYS2 clangarm64 + gnullvm toolchain for ARM64..." -ForegroundColor DarkGray
+            $env:PATH = "C:\msys64\clangarm64\bin;$env:PATH"
+            $env:RUSTUP_TOOLCHAIN = "stable-aarch64-pc-windows-gnullvm"
+            "aarch64-pc-windows-gnullvm"
+        } else {
+            "aarch64-pc-windows-msvc"
+        }
+    } else {
+        if (-not $hasMsvcLink -and (Test-Path "C:\msys64\clang64\bin")) {
+            $env:PATH = "C:\msys64\clang64\bin;$env:PATH"
+            "x86_64-pc-windows-gnullvm"
+        } else {
+            "x86_64-pc-windows-msvc"
+        }
+    }
+
+    $manifestPath = Join-Path $scriptRoot "ServiceTrayRs\Cargo.toml"
+    $cargoArgs = @("build", "--manifest-path", $manifestPath, "--target", $rustTarget)
+    $profileDir = "debug"
+    if ($cfg -eq 'Release') {
+        $cargoArgs += "--release"
+        $profileDir = "release"
+    }
+
+    Write-Host "Compiling: cargo $($cargoArgs -join ' ')" -ForegroundColor DarkGray
+    try {
+        & cargo @cargoArgs
+        if ($LASTEXITCODE -ne 0) { throw "Rust compilation failed." }
+    } finally {
+        if ($null -eq $prevToolchain) {
+            Remove-Item Env:RUSTUP_TOOLCHAIN -ErrorAction SilentlyContinue
+        } else {
+            $env:RUSTUP_TOOLCHAIN = $prevToolchain
+        }
+    }
+
+    $builtExe = Join-Path $scriptRoot "ServiceTrayRs\target\$rustTarget\$profileDir\ServiceTrayRs.exe"
+    if (-not (Test-Path $builtExe)) {
+        throw "Expected Rust binary not found at $builtExe"
+    }
+
+    $rsOutDir = Join-Path $scriptRoot "build\rs-$arch"
+    $rsConfigDir = Join-Path $rsOutDir "config"
+    New-Item -ItemType Directory -Path $rsConfigDir -Force | Out-Null
+
+    Copy-Item -Path $builtExe -Destination (Join-Path $rsOutDir "ServiceTrayRs.exe") -Force
+
+    $iconSrc = Join-Path $scriptRoot "ServiceTrayRs\gear.ico"
+    if (Test-Path $iconSrc) {
+        Copy-Item -Path $iconSrc -Destination (Join-Path $rsOutDir "gear.ico") -Force
+    }
+
+    $defCfg = Join-Path $scriptRoot "ServiceTrayRs\config\services.default.yaml"
+    if (Test-Path $defCfg) {
+        Copy-Item -Path $defCfg -Destination (Join-Path $rsConfigDir "services.default.yaml") -Force
+    }
+
+    $userCfg = Join-Path $scriptRoot "ServiceTrayRs\config\services.yaml"
+    if (Test-Path $userCfg) {
+        Copy-Item -Path $userCfg -Destination (Join-Path $rsConfigDir "services.yaml") -Force
+    }
+
+    Write-Host "Successfully built: $rsOutDir\ServiceTrayRs.exe" -ForegroundColor Green
+}
+
+# -------------------------------------------------------------------------
 # Execution
 # -------------------------------------------------------------------------
 if ($Project -in @('Cpp', 'All')) {
@@ -193,15 +273,24 @@ if ($Project -in @('Net', 'All')) {
     Build-ServiceTrayNet -arch $targetArch -cfg $Config
 }
 
+if ($Project -in @('Rust', 'All')) {
+    Build-ServiceTrayRust -arch $targetArch -cfg $Config
+}
+
 # -------------------------------------------------------------------------
 # Installation
 # -------------------------------------------------------------------------
-function Install-ServiceManager([string]$targetDir, [string]$arch, [string]$cfg) {
-    Write-Host "`n--- Installing ServiceTrayCpp to $targetDir ---" -ForegroundColor Green
+function Install-ServiceManager([string]$targetDir, [string]$arch, [string]$cfg, [string]$proj) {
+    $sourceLabel = if ($proj -eq 'Rust') { "ServiceTrayRs" } else { "ServiceTrayCpp" }
+    Write-Host "`n--- Installing $sourceLabel to $targetDir ---" -ForegroundColor Green
 
-    $binPath = Join-Path $scriptRoot "build\cpp-$arch\ServiceManager.exe"
-    if (-not (Test-Path $binPath)) {
-        $binPath = Join-Path $scriptRoot "build\cpp-$arch\$cfg\ServiceManager.exe"
+    if ($proj -eq 'Rust') {
+        $binPath = Join-Path $scriptRoot "build\rs-$arch\ServiceTrayRs.exe"
+    } else {
+        $binPath = Join-Path $scriptRoot "build\cpp-$arch\ServiceManager.exe"
+        if (-not (Test-Path $binPath)) {
+            $binPath = Join-Path $scriptRoot "build\cpp-$arch\$cfg\ServiceManager.exe"
+        }
     }
     if (-not (Test-Path $binPath)) {
         throw "Binary not found at $binPath. Run build first."
@@ -297,7 +386,7 @@ if ($Install) {
             $resolvedInstallDir = Join-Path $env:LOCALAPPDATA "Programs\ServiceManager"
         }
     }
-    Install-ServiceManager -targetDir $resolvedInstallDir -arch $targetArch -cfg $Config
+    Install-ServiceManager -targetDir $resolvedInstallDir -arch $targetArch -cfg $Config -proj $Project
 }
 
 Write-Host "`nBuild process complete." -ForegroundColor Cyan

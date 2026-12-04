@@ -1,0 +1,47 @@
+# ServiceTray configuration template
+# Copy this file to 'services.yaml' and customize with your own services.
+#
+# Supported properties per service:
+#   name:            Display name in tray menu (required)
+#   group:           Submenu category grouping (optional)
+#   start:           Command to start the service (required)
+#   stop:            Command to stop the service (required)
+#   open:            URL or path to open in browser/application (optional)
+#   auto_open:       Automatically open URL/path on start (optional, default: false)
+#   check_port:      TCP port to check for running state (optional)
+#   check_process:   Process name to check for running state (optional)
+#   requires_docker: Set true if service depends on Docker Desktop (optional)
+
+services:
+  # Example 1: Web Application / Dev Server checked via TCP port
+  - name: "Local Web Server (Port 8080)"
+    start: 'powershell.exe -NoProfile -Command "Start-Process python -ArgumentList ''-m http.server 8080'' -WindowStyle Hidden"'
+    stop:  'powershell.exe -NoProfile -Command "Get-Process -Name python -ErrorAction SilentlyContinue | Stop-Process -Force"'
+    open:  'http://localhost:8080'
+    auto_open: true
+    group: "Web Applications"
+    check_port: 8080
+
+  # Example 2: Desktop application / Tool checked via process name
+  - name: "Notepad"
+    start: 'notepad.exe'
+    stop:  'taskkill /IM notepad.exe /F'
+    group: "Tools"
+    check_process: "notepad.exe"
+
+  # Example 3: Docker-backed service
+  - name: "Qdrant Vector DB (Port 6333)"
+    start: 'docker run -d --name qdrant -p 6333:6333 qdrant/qdrant'
+    stop:  'docker stop qdrant'
+    open:  'http://localhost:6333/dashboard'
+    group: "Infrastructure"
+    requires_docker: true
+    check_port: 6333
+
+  # Example 4: Local AI / LLM Model Service
+  - name: "Local LLM Server (Port 8000)"
+    start: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\path\to\start-model.ps1"'
+    stop:  'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\path\to\stop-model.ps1"'
+    open:  'http://localhost:8000'
+    group: "Local Models"
+    check_port: 8000

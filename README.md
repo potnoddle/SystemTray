@@ -7,6 +7,7 @@ Driven entirely by external YAML configuration (`services.yaml`), allowing you t
 ## Available Implementations
 
 - **[ServiceTrayCpp](ServiceTrayCpp/)**: Ultra-lightweight native C++17 implementation using pure Win32 API. No runtime dependencies, sub-megabyte footprint, custom GDI traffic-light tray icon with live status dot badges.
+- **[ServiceTrayRs](ServiceTrayRs/)**: Native Rust implementation using pure Win32 (`windows` crate) with identical features, memory safety, Named Pipe IPC, CLI, and native MCP server.
 - **[ServiceTrayNet](ServiceTrayNet/)**: C# .NET 8 implementation with Windows Forms tray support and YamlDotNet configuration parsing.
 
 ## Quick Start
@@ -31,7 +32,10 @@ The repository includes a PowerShell build script (`build.ps1`) that automatical
 # Auto-detects host platform (e.g. ARM64) and builds ServiceTrayCpp:
 .\build.ps1
 
-# Build both C++ and .NET projects:
+# Build the Rust version:
+.\build.ps1 -Project Rust
+
+# Build all projects (Cpp, Net, Rust):
 .\build.ps1 -Project All
 
 # Override target architecture explicitly:

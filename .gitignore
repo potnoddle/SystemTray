@@ -1,6 +1,8 @@
 # Build outputs
 build/
 **/build/
+target/
+**/target/
 **/bin/
 **/obj/
 publish/

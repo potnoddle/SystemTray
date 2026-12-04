@@ -31,6 +31,7 @@ pub enum TrayStatus {
     Stopped,
     Starting,
     Stopping,
+    Mixed,
     Running,
 }
 
@@ -38,6 +39,7 @@ impl TrayStatus {
     pub fn as_traffic_light(self) -> &'static str {
         match self {
             TrayStatus::Running => "green",
+            TrayStatus::Mixed => "yellow",
             TrayStatus::Starting | TrayStatus::Stopping => "orange",
             TrayStatus::Stopped => "red",
         }

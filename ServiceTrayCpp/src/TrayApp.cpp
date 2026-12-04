@@ -296,6 +296,7 @@ void TrayApp::InitTrayIcons() {
     hIconRunning_  = CreateStatusTrayIcon(hBaseIcon_, RGB(34, 197, 94));
     hIconStarting_ = CreateStatusTrayIcon(hBaseIcon_, RGB(249, 115, 22));
     hIconStopping_ = CreateStatusTrayIcon(hBaseIcon_, RGB(249, 115, 22));
+    hIconMixed_    = CreateStatusTrayIcon(hBaseIcon_, RGB(250, 204, 21));
     hIconStopped_  = CreateStatusTrayIcon(hBaseIcon_, RGB(239, 68, 68));
 }
 
@@ -303,6 +304,7 @@ void TrayApp::CleanupTrayIcons() {
     if (hIconRunning_)  { DestroyIcon(hIconRunning_);  hIconRunning_ = nullptr; }
     if (hIconStarting_) { DestroyIcon(hIconStarting_); hIconStarting_ = nullptr; }
     if (hIconStopping_) { DestroyIcon(hIconStopping_); hIconStopping_ = nullptr; }
+    if (hIconMixed_)    { DestroyIcon(hIconMixed_);    hIconMixed_ = nullptr; }
     if (hIconStopped_)  { DestroyIcon(hIconStopped_);  hIconStopped_ = nullptr; }
     if (hBaseIcon_ && ownsBaseIcon_) {
         DestroyIcon(hBaseIcon_);
@@ -317,6 +319,7 @@ HICON TrayApp::GetTrayStatusIcon(TrayStatus status) const {
         case TrayStatus::Running:  icon = hIconRunning_;  break;
         case TrayStatus::Starting: icon = hIconStarting_; break;
         case TrayStatus::Stopping: icon = hIconStopping_; break;
+        case TrayStatus::Mixed:    icon = hIconMixed_;    break;
         case TrayStatus::Stopped:
         default:                   icon = hIconStopped_;  break;
     }
@@ -343,8 +346,11 @@ void TrayApp::UpdateTrayIcon(bool force) {
     } else if (stopping > 0) {
         status = TrayStatus::Stopping;
         tip << L"Service Manager \u2014 Stopping (" << stopping << L") | " << running << L"/" << total << L" running";
-    } else if (running > 0) {
+    } else if (running == total && total > 0) {
         status = TrayStatus::Running;
+        tip << L"Service Manager \u2014 " << running << L"/" << total << L" running";
+    } else if (running > 0) {
+        status = TrayStatus::Mixed;
         tip << L"Service Manager \u2014 " << running << L"/" << total << L" running";
     } else {
         status = TrayStatus::Stopped;
@@ -1147,6 +1153,7 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
         std::ostringstream ss;
         ss << "{\"status\":\"ok\",\"traffic_light\":\"" 
            << (lastTrayStatus_ == TrayStatus::Running ? "green" :
+               lastTrayStatus_ == TrayStatus::Mixed ? "yellow" :
                (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "orange" : "red")
            << "\",\"services\":[";
 
@@ -1179,6 +1186,7 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
         std::ostringstream ss;
         ss << "{\"status\":\"ok\",\"traffic_light\":\""
            << (lastTrayStatus_ == TrayStatus::Running ? "green" :
+               lastTrayStatus_ == TrayStatus::Mixed ? "yellow" :
                (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "orange" : "red")
            << "\",\"total\":" << config_.services.size()
            << ",\"running\":" << running

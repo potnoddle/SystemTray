@@ -73,9 +73,11 @@ public sealed class TrayApplicationContext : ApplicationContext
     private Icon? _baseIcon;
     private Icon? _iconRunning;
     private Icon? _iconOrange;
+    private Icon? _iconMixed;
     private Icon? _iconStopped;
     private IntPtr _hIconRunning = IntPtr.Zero;
     private IntPtr _hIconOrange = IntPtr.Zero;
+    private IntPtr _hIconMixed = IntPtr.Zero;
     private IntPtr _hIconStopped = IntPtr.Zero;
 
     private TrayStatus _lastTrayStatus = TrayStatus.Stopped;
@@ -187,6 +189,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         (_iconRunning, _hIconRunning) = CreateStatusTrayIcon(_baseIcon, ColorRunning, 32);
         (_iconOrange,  _hIconOrange)  = CreateStatusTrayIcon(_baseIcon, ColorOrange, 32);
+        (_iconMixed,   _hIconMixed)   = CreateStatusTrayIcon(_baseIcon, ColorMixed, 32);
         (_iconStopped, _hIconStopped) = CreateStatusTrayIcon(_baseIcon, ColorStopped, 32);
     }
 
@@ -232,10 +235,12 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         _iconRunning?.Dispose(); _iconRunning = null;
         _iconOrange?.Dispose();  _iconOrange = null;
+        _iconMixed?.Dispose();   _iconMixed = null;
         _iconStopped?.Dispose(); _iconStopped = null;
 
         if (_hIconRunning != IntPtr.Zero) { DestroyIcon(_hIconRunning); _hIconRunning = IntPtr.Zero; }
         if (_hIconOrange  != IntPtr.Zero) { DestroyIcon(_hIconOrange);  _hIconOrange = IntPtr.Zero; }
+        if (_hIconMixed   != IntPtr.Zero) { DestroyIcon(_hIconMixed);   _hIconMixed = IntPtr.Zero; }
         if (_hIconStopped != IntPtr.Zero) { DestroyIcon(_hIconStopped); _hIconStopped = IntPtr.Zero; }
 
         _baseIcon?.Dispose();
@@ -247,6 +252,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         TrayStatus.Running  => _iconRunning ?? _baseIcon ?? SystemIcons.Application,
         TrayStatus.Starting => _iconOrange  ?? _baseIcon ?? SystemIcons.Application,
         TrayStatus.Stopping => _iconOrange  ?? _baseIcon ?? SystemIcons.Application,
+        TrayStatus.Mixed    => _iconMixed   ?? _baseIcon ?? SystemIcons.Application,
         _                   => _iconStopped ?? _baseIcon ?? SystemIcons.Application
     };
 
@@ -276,9 +282,14 @@ public sealed class TrayApplicationContext : ApplicationContext
             status = TrayStatus.Stopping;
             tip = $"Service Manager \u2014 Stopping ({stopping}) | {running}/{total} running";
         }
-        else if (running > 0)
+        else if (running == total && total > 0)
         {
             status = TrayStatus.Running;
+            tip = $"Service Manager \u2014 {running}/{total} running";
+        }
+        else if (running > 0)
+        {
+            status = TrayStatus.Mixed;
             tip = $"Service Manager \u2014 {running}/{total} running";
         }
         else
@@ -889,6 +900,7 @@ services:
             string TrafficLightString(TrayStatus ts) => ts switch
             {
                 TrayStatus.Running  => "green",
+                TrayStatus.Mixed    => "yellow",
                 TrayStatus.Starting => "orange",
                 TrayStatus.Stopping => "orange",
                 _                   => "red"

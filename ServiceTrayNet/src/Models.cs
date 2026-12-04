@@ -61,6 +61,7 @@ public enum TrayStatus
     Stopped,
     Starting,
     Stopping,
+    Mixed,
     Running
 }
 

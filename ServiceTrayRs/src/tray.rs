@@ -98,6 +98,7 @@ struct AppContext {
     owns_base_icon: bool,
     icon_running: windows::Win32::UI::WindowsAndMessaging::HICON,
     icon_orange: windows::Win32::UI::WindowsAndMessaging::HICON,
+    icon_mixed: windows::Win32::UI::WindowsAndMessaging::HICON,
     icon_stopped: windows::Win32::UI::WindowsAndMessaging::HICON,
 
     nid: NOTIFYICONDATAW,
@@ -257,12 +258,14 @@ impl AppContext {
 
         self.icon_running = create_status_tray_icon(self.base_icon, COLOR_RUNNING, 32);
         self.icon_orange = create_status_tray_icon(self.base_icon, COLOR_ORANGE, 32);
+        self.icon_mixed = create_status_tray_icon(self.base_icon, COLOR_MIXED, 32);
         self.icon_stopped = create_status_tray_icon(self.base_icon, COLOR_STOPPED, 32);
     }
 
     fn cleanup_tray_icons(&mut self) {
         safe_destroy_icon(&mut self.icon_running);
         safe_destroy_icon(&mut self.icon_orange);
+        safe_destroy_icon(&mut self.icon_mixed);
         safe_destroy_icon(&mut self.icon_stopped);
         if self.owns_base_icon {
             safe_destroy_icon(&mut self.base_icon);
@@ -276,6 +279,7 @@ impl AppContext {
         let icon = match st {
             TrayStatus::Running => self.icon_running,
             TrayStatus::Starting | TrayStatus::Stopping => self.icon_orange,
+            TrayStatus::Mixed => self.icon_mixed,
             TrayStatus::Stopped => self.icon_stopped,
         };
         if !icon.is_invalid() {
@@ -313,9 +317,14 @@ impl AppContext {
                 TrayStatus::Stopping,
                 format!("Service Manager \u{2014} Stopping ({stopping}) | {running}/{total} running"),
             )
-        } else if running > 0 {
+        } else if running == total && total > 0 {
             (
                 TrayStatus::Running,
+                format!("Service Manager \u{2014} {running}/{total} running"),
+            )
+        } else if running > 0 {
+            (
+                TrayStatus::Mixed,
                 format!("Service Manager \u{2014} {running}/{total} running"),
             )
         } else {
@@ -1244,6 +1253,7 @@ pub fn run(h_inst: HINSTANCE) -> i32 {
         owns_base_icon: false,
         icon_running: Default::default(),
         icon_orange: Default::default(),
+        icon_mixed: Default::default(),
         icon_stopped: Default::default(),
         nid: NOTIFYICONDATAW::default(),
         tray_added: false,

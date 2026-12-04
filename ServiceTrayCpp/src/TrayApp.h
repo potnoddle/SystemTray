@@ -46,6 +46,7 @@ private:
         Stopped,
         Starting,
         Stopping,
+        Mixed,
         Running
     };
 
@@ -88,6 +89,7 @@ private:
     HICON hIconRunning_ = nullptr;
     HICON hIconStarting_ = nullptr;
     HICON hIconStopping_ = nullptr;
+    HICON hIconMixed_ = nullptr;
     HICON hIconStopped_ = nullptr;
     TrayStatus lastTrayStatus_ = TrayStatus::Stopped;
     std::wstring lastTrayTooltip_;

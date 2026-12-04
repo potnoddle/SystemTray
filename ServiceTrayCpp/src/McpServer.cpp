@@ -87,33 +87,41 @@ int RunStdioServer() {
         }
         else if (method == "tools/call") {
             std::string toolName = JsonHelper::GetStringField(line, "name");
+            std::string argsBlock;
+            size_t argsPos = line.find("\"arguments\"");
+            if (argsPos != std::string::npos) {
+                argsBlock = line.substr(argsPos);
+            } else {
+                argsBlock = line;
+            }
+
             std::string pipeReq;
 
             if (toolName == "list_services") {
                 pipeReq = "{\"action\":\"list\"}";
             }
             else if (toolName == "start_service") {
-                std::string target = JsonHelper::GetStringField(line, "name");
+                std::string target = JsonHelper::GetStringField(argsBlock, "name");
                 pipeReq = "{\"action\":\"start\",\"service\":\"" + JsonHelper::Escape(target) + "\"}";
             }
             else if (toolName == "stop_service") {
-                std::string target = JsonHelper::GetStringField(line, "name");
+                std::string target = JsonHelper::GetStringField(argsBlock, "name");
                 pipeReq = "{\"action\":\"stop\",\"service\":\"" + JsonHelper::Escape(target) + "\"}";
             }
             else if (toolName == "restart_service") {
-                std::string target = JsonHelper::GetStringField(line, "name");
+                std::string target = JsonHelper::GetStringField(argsBlock, "name");
                 pipeReq = "{\"action\":\"restart\",\"service\":\"" + JsonHelper::Escape(target) + "\"}";
             }
             else if (toolName == "get_service_status") {
-                std::string target = JsonHelper::GetStringField(line, "name");
+                std::string target = JsonHelper::GetStringField(argsBlock, "name");
                 pipeReq = "{\"action\":\"list\"}";
             }
             else if (toolName == "start_group") {
-                std::string group = JsonHelper::GetStringField(line, "group");
+                std::string group = JsonHelper::GetStringField(argsBlock, "group");
                 pipeReq = "{\"action\":\"start_group\",\"group\":\"" + JsonHelper::Escape(group) + "\"}";
             }
             else if (toolName == "stop_group") {
-                std::string group = JsonHelper::GetStringField(line, "group");
+                std::string group = JsonHelper::GetStringField(argsBlock, "group");
                 pipeReq = "{\"action\":\"stop_group\",\"group\":\"" + JsonHelper::Escape(group) + "\"}";
             }
             else {

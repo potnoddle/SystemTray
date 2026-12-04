@@ -12,6 +12,7 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <AssemblyName>ServiceTrayNet</AssemblyName>
     <RootNamespace>ServiceTrayNet</RootNamespace>
+    <ApplicationIcon>gear.ico</ApplicationIcon>
     <Version>1.0.0</Version>
     <Authors>ServiceTrayNet</Authors>
     <Description>Lightweight system-tray service manager driven by YAML</Description>
@@ -26,7 +27,7 @@
     <None Update="config\services.yaml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Update="app.ico">
+    <None Update="gear.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

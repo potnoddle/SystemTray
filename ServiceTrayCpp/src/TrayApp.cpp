@@ -105,8 +105,8 @@ static HBITMAP CreateCircleBitmap(COLORREF color, int size = 16) {
 
 void TrayApp::InitStatusBitmaps() {
     if (!hBmpRunning_)  hBmpRunning_  = CreateCircleBitmap(RGB(34, 197, 94));  // Vibrant Green
-    if (!hBmpStarting_) hBmpStarting_ = CreateCircleBitmap(RGB(234, 179, 8));   // Vibrant Yellow
-    if (!hBmpStopping_) hBmpStopping_ = CreateCircleBitmap(RGB(249, 115, 22));  // Vibrant Orange
+    if (!hBmpStarting_) hBmpStarting_ = CreateCircleBitmap(RGB(249, 115, 22)); // Vibrant Orange
+    if (!hBmpStopping_) hBmpStopping_ = CreateCircleBitmap(RGB(249, 115, 22)); // Vibrant Orange
     if (!hBmpStopped_)  hBmpStopped_  = CreateCircleBitmap(RGB(239, 68, 68));   // Vibrant Red
 }
 
@@ -292,7 +292,7 @@ void TrayApp::InitTrayIcons() {
     }
 
     hIconRunning_  = CreateStatusTrayIcon(hBaseIcon_, RGB(34, 197, 94));
-    hIconStarting_ = CreateStatusTrayIcon(hBaseIcon_, RGB(234, 179, 8));
+    hIconStarting_ = CreateStatusTrayIcon(hBaseIcon_, RGB(249, 115, 22));
     hIconStopping_ = CreateStatusTrayIcon(hBaseIcon_, RGB(249, 115, 22));
     hIconStopped_  = CreateStatusTrayIcon(hBaseIcon_, RGB(239, 68, 68));
 }
@@ -710,7 +710,8 @@ void TrayApp::BuildMenu() {
         mii.fMask = MIIM_BITMAP | MIIM_ID;
         mii.wID = toggleId;
         mii.hbmpItem = GetStateBitmap(st);
-        SetMenuItemInfoW(hMenu_, (UINT_PTR)sub, FALSE, &mii);
+        UINT itemPos = static_cast<UINT>(GetMenuItemCount(hMenu_) - 1);
+        SetMenuItemInfoW(hMenu_, itemPos, TRUE, &mii);
         SetMenuDefaultItem(sub, (st == ServiceState::Running || st == ServiceState::Starting) ? stopId : startId, FALSE);
     }
 
@@ -777,7 +778,8 @@ void TrayApp::BuildMenu() {
             mii.fMask = MIIM_BITMAP | MIIM_ID;
             mii.wID = toggleId;
             mii.hbmpItem = GetStateBitmap(st);
-            SetMenuItemInfoW(groupMenu, (UINT_PTR)sub, FALSE, &mii);
+            UINT itemPos = static_cast<UINT>(GetMenuItemCount(groupMenu) - 1);
+            SetMenuItemInfoW(groupMenu, itemPos, TRUE, &mii);
             SetMenuDefaultItem(sub, (st == ServiceState::Running || st == ServiceState::Starting) ? stopId : startId, FALSE);
         }
 
@@ -802,10 +804,10 @@ void TrayApp::BuildMenu() {
 
         trackedMenus_.push_back(groupTracked);
 
-        // Determine aggregate group status for the first menu:
-        // - Green  (Running):  ALL services in this group are running
-        // - Yellow (Starting): SOME services are running or transition in progress
-        // - Red    (Stopped):  NONE of the services are running
+        // Determine aggregate group status for the first-level menu:
+        // - Orange: ANY service is changing state (Starting/Stopping) OR some (not all) are Running
+        // - Green:  ALL services in this group are Running
+        // - Red:    NONE of the services are Running or transitioning
         size_t runningCount = 0;
         size_t startingCount = 0;
         size_t stoppingCount = 0;
@@ -816,18 +818,21 @@ void TrayApp::BuildMenu() {
             if (st == ServiceState::Stopping) stoppingCount++;
         }
 
-        HBITMAP hGroupBmp = hBmpStopped_; // None started (🔴)
-        if (runningCount == indices.size() && !indices.empty()) {
-            hGroupBmp = hBmpRunning_;      // All started (🟢)
-        } else if (runningCount > 0 || startingCount > 0 || stoppingCount > 0) {
-            hGroupBmp = hBmpStarting_;     // Some started or transitioning (🟡)
+        HBITMAP hGroupBmp = hBmpStopped_; // None started
+        if (startingCount > 0 || stoppingCount > 0) {
+            hGroupBmp = hBmpStopping_;     // Changing state -> Orange
+        } else if (runningCount == indices.size() && !indices.empty()) {
+            hGroupBmp = hBmpRunning_;      // All started -> Green
+        } else if (runningCount > 0) {
+            hGroupBmp = hBmpStopping_;     // Some started -> Orange
         }
 
         MENUITEMINFOW miiGroup{};
         miiGroup.cbSize = sizeof(MENUITEMINFOW);
         miiGroup.fMask = MIIM_BITMAP;
         miiGroup.hbmpItem = hGroupBmp;
-        SetMenuItemInfoW(hMenu_, (UINT_PTR)groupMenu, FALSE, &miiGroup);
+        UINT groupPos = static_cast<UINT>(GetMenuItemCount(hMenu_) - 1);
+        SetMenuItemInfoW(hMenu_, groupPos, TRUE, &miiGroup);
     }
 
     trackedMenus_.push_back(rootTracked);
@@ -900,45 +905,59 @@ TrayApp::ServiceState TrayApp::GetServiceState(size_t index) {
 }
 
 void TrayApp::StartServiceItem(size_t index) {
-    if (index >= config_.services.size()) return;
-    const auto& s = config_.services[index];
-    DWORD now = GetTickCount();
+    std::string cmd;
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        if (index >= config_.services.size()) return;
+        const auto& s = config_.services[index];
+        cmd = s.start;
+        name = s.name;
+        DWORD now = GetTickCount();
 
-    if (index < states_.size()) {
-        states_[index].state = ServiceState::Starting;
-        states_[index].transitionStartTime = now;
-        if (s.autoOpen) {
-            states_[index].pendingAutoOpen = true;
+        if (index < states_.size()) {
+            states_[index].state = ServiceState::Starting;
+            states_[index].transitionStartTime = now;
+            if (s.autoOpen) {
+                states_[index].pendingAutoOpen = true;
+            }
         }
-    }
 
-    // If this service requires Docker, also reflect Starting on any stopped Docker Desktop entry
-    if (s.requiresDocker) {
-        for (size_t i = 0; i < config_.services.size(); ++i) {
-            if (i == index) continue;
-            const auto& d = config_.services[i];
-            if ((d.checkProcess == "com.docker.backend.exe" || d.name == "Docker Desktop") &&
-                i < states_.size() && states_[i].state == ServiceState::Stopped) {
-                states_[i].state = ServiceState::Starting;
-                states_[i].transitionStartTime = now;
+        // If this service requires Docker, also reflect Starting on any stopped Docker Desktop entry
+        if (s.requiresDocker) {
+            for (size_t i = 0; i < config_.services.size(); ++i) {
+                if (i == index) continue;
+                const auto& d = config_.services[i];
+                if ((d.checkProcess == "com.docker.backend.exe" || d.name == "Docker Desktop") &&
+                    i < states_.size() && states_[i].state == ServiceState::Stopped) {
+                    states_[i].state = ServiceState::Starting;
+                    states_[i].transitionStartTime = now;
+                }
             }
         }
     }
 
     UpdateTrayIcon();
-    RunCommand(s.start, s.name, "Start");
+    RunCommand(cmd, name, "Start");
 }
 
 void TrayApp::StopServiceItem(size_t index) {
-    if (index >= config_.services.size()) return;
-    const auto& s = config_.services[index];
-    if (index < states_.size()) {
-        states_[index].state = ServiceState::Stopping;
-        states_[index].transitionStartTime = GetTickCount();
-        states_[index].pendingAutoOpen = false;
+    std::string cmd;
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        if (index >= config_.services.size()) return;
+        const auto& s = config_.services[index];
+        cmd = s.stop;
+        name = s.name;
+        if (index < states_.size()) {
+            states_[index].state = ServiceState::Stopping;
+            states_[index].transitionStartTime = GetTickCount();
+            states_[index].pendingAutoOpen = false;
+        }
     }
     UpdateTrayIcon();
-    RunCommand(s.stop, s.name, "Stop");
+    RunCommand(cmd, name, "Stop");
 }
 
 void TrayApp::ToggleService(size_t index) {
@@ -960,52 +979,72 @@ void TrayApp::UpdateServiceStates() {
         wsaInit = true;
     }
 
-    if (states_.size() != config_.services.size()) {
-        states_.resize(config_.services.size());
+    std::vector<ServiceItem> servicesCopy;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        servicesCopy = config_.services;
+        if (states_.size() != servicesCopy.size()) {
+            states_.resize(servicesCopy.size());
+        }
+    }
+
+    std::vector<bool> runningResults(servicesCopy.size(), false);
+    for (size_t i = 0; i < servicesCopy.size(); ++i) {
+        runningResults[i] = CheckServiceRunning(servicesCopy[i]);
     }
 
     DWORD now = GetTickCount();
+    std::vector<std::pair<std::string, std::string>> toOpen;
 
-    for (size_t i = 0; i < config_.services.size(); ++i) {
-        const auto& s = config_.services[i];
-        bool isRunning = CheckServiceRunning(s);
-        auto& cur = states_[i];
-        DWORD startTimeoutMs = (s.requiresDocker || s.checkProcess == "com.docker.backend.exe" || s.name == "Docker Desktop")
-            ? 90000
-            : 15000;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        if (states_.size() == servicesCopy.size()) {
+            for (size_t i = 0; i < servicesCopy.size(); ++i) {
+                const auto& s = servicesCopy[i];
+                bool isRunning = runningResults[i];
+                auto& cur = states_[i];
+                DWORD startTimeoutMs = (s.requiresDocker || s.checkProcess == "com.docker.backend.exe" || s.name == "Docker Desktop")
+                    ? 90000
+                    : 15000;
 
-        if (cur.state == ServiceState::Starting) {
-            if (isRunning) {
-                cur.state = ServiceState::Running;
-                if (cur.pendingAutoOpen) {
-                    cur.pendingAutoOpen = false;
-                    std::string target = s.open;
-                    if (target.empty() && s.checkPort > 0) {
-                        target = "http://127.0.0.1:" + std::to_string(s.checkPort);
-                    }
-                    if (!target.empty()) {
-                        OpenUrlOrCommand(target, s.name);
+                if (cur.state == ServiceState::Starting) {
+                    if (isRunning) {
+                        cur.state = ServiceState::Running;
+                        if (cur.pendingAutoOpen) {
+                            cur.pendingAutoOpen = false;
+                            std::string target = s.open;
+                            if (target.empty() && s.checkPort > 0) {
+                                target = "http://127.0.0.1:" + std::to_string(s.checkPort);
+                            }
+                            if (!target.empty()) {
+                                toOpen.emplace_back(target, s.name);
+                            }
+                        }
+                    } else if (now - cur.transitionStartTime > startTimeoutMs) {
+                        cur.state = ServiceState::Stopped;
+                        cur.pendingAutoOpen = false;
                     }
                 }
-            } else if (now - cur.transitionStartTime > startTimeoutMs) {
-                cur.state = ServiceState::Stopped;
-                cur.pendingAutoOpen = false;
+                else if (cur.state == ServiceState::Stopping) {
+                    if (!isRunning) {
+                        cur.state = ServiceState::Stopped;
+                        cur.pendingAutoOpen = false;
+                    } else if (now - cur.transitionStartTime > 15000) { // 15s timeout
+                        cur.state = ServiceState::Running;
+                    }
+                }
+                else {
+                    cur.state = isRunning ? ServiceState::Running : ServiceState::Stopped;
+                    if (!isRunning) {
+                        cur.pendingAutoOpen = false;
+                    }
+                }
             }
         }
-        else if (cur.state == ServiceState::Stopping) {
-            if (!isRunning) {
-                cur.state = ServiceState::Stopped;
-                cur.pendingAutoOpen = false;
-            } else if (now - cur.transitionStartTime > 15000) { // 15s timeout
-                cur.state = ServiceState::Running;
-            }
-        }
-        else {
-            cur.state = isRunning ? ServiceState::Running : ServiceState::Stopped;
-            if (!isRunning) {
-                cur.pendingAutoOpen = false;
-            }
-        }
+    }
+
+    for (const auto& [target, name] : toOpen) {
+        OpenUrlOrCommand(target, name);
     }
 
     UpdateTrayIcon();
@@ -1017,9 +1056,12 @@ void TrayApp::ReloadConfig() {
         ShowBalloon(L"Service Manager", L"Reload failed: could not read services.yaml (keeping previous config).");
         return;
     }
-    config_ = *cfg;
-    states_.clear();
-    states_.resize(config_.services.size());
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        config_ = *cfg;
+        states_.clear();
+        states_.resize(config_.services.size());
+    }
     UpdateServiceStates();
     BuildMenu();
     UpdateTrayIcon(true);
@@ -1102,8 +1144,7 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
         std::ostringstream ss;
         ss << "{\"status\":\"ok\",\"traffic_light\":\"" 
            << (lastTrayStatus_ == TrayStatus::Running ? "green" :
-               lastTrayStatus_ == TrayStatus::Starting ? "amber" :
-               lastTrayStatus_ == TrayStatus::Stopping ? "orange" : "red")
+               (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "orange" : "red")
            << "\",\"services\":[";
 
         for (size_t i = 0; i < config_.services.size(); ++i) {
@@ -1135,8 +1176,7 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
         std::ostringstream ss;
         ss << "{\"status\":\"ok\",\"traffic_light\":\""
            << (lastTrayStatus_ == TrayStatus::Running ? "green" :
-               lastTrayStatus_ == TrayStatus::Starting ? "amber" :
-               lastTrayStatus_ == TrayStatus::Stopping ? "orange" : "red")
+               (lastTrayStatus_ == TrayStatus::Starting || lastTrayStatus_ == TrayStatus::Stopping) ? "orange" : "red")
            << "\",\"total\":" << config_.services.size()
            << ",\"running\":" << running
            << ",\"starting\":" << starting

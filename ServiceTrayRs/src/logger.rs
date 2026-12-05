@@ -74,12 +74,30 @@ pub fn init(log_path: PathBuf, min_level: LogLevel) {
     });
 
     if let Ok(mut state) = mutex.lock() {
-        if let Some(parent) = log_path.parent() {
+        let mut active_path = log_path;
+        if let Some(parent) = active_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        rotate_if_necessary(&log_path, &mut state.file);
-        let file = OpenOptions::new().create(true).append(true).open(&log_path).ok();
-        state.log_path = log_path;
+        rotate_if_necessary(&active_path, &mut state.file);
+        let mut file = OpenOptions::new().create(true).append(true).open(&active_path).ok();
+
+        if file.is_none() {
+            if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                let fallback = PathBuf::from(local_app_data)
+                    .join("ServiceManager")
+                    .join("service_manager.log");
+                if let Some(parent) = fallback.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                rotate_if_necessary(&fallback, &mut state.file);
+                if let Ok(f) = OpenOptions::new().create(true).append(true).open(&fallback) {
+                    active_path = fallback;
+                    file = Some(f);
+                }
+            }
+        }
+
+        state.log_path = active_path;
         state.min_level = min_level;
         state.file = file;
 

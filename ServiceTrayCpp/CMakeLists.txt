@@ -33,6 +33,7 @@ target_link_libraries(ServiceManager PRIVATE
     gdi32
     shlwapi
     ws2_32
+    advapi32
 )
 
 add_custom_command(TARGET ServiceManager POST_BUILD

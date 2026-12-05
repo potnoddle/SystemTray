@@ -775,7 +775,8 @@ impl AppContext {
         if target.is_empty() {
             return;
         }
-        if target.starts_with("http://") || target.starts_with("https://") {
+        let lower = target.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
             let wop = HSTRING::from("open");
             let wtarget = HSTRING::from(target);
             unsafe {
@@ -792,7 +793,8 @@ impl AppContext {
                 }
             }
         } else {
-            self.run_command(target, name, "Open");
+            logger::warn(&format!("Blocked non-HTTP open target for '{name}': {target}"));
+            self.show_balloon("Blocked unsafe open target", name, false);
         }
     }
 

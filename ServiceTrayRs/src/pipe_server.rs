@@ -5,16 +5,20 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0,
+    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL,
+    INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
 };
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
     FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
-    PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
@@ -101,16 +105,39 @@ fn server_worker(running: Arc<AtomicBool>, stop_event: HANDLE, handler: RequestH
 
     while running.load(Ordering::SeqCst) {
         unsafe {
+            let mut p_sd = PSECURITY_DESCRIPTOR::default();
+            let mut sa = SECURITY_ATTRIBUTES::default();
+            let sa_opt = if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &HSTRING::from("D:P(A;;GA;;;OW)"),
+                SDDL_REVISION_1,
+                &mut p_sd,
+                None,
+            )
+            .is_ok()
+            {
+                sa.nLength = std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32;
+                sa.lpSecurityDescriptor = p_sd.0;
+                sa.bInheritHandle = false.into();
+                Some(&sa as *const SECURITY_ATTRIBUTES)
+            } else {
+                logger::warn("Failed to build owner-only pipe security descriptor.");
+                None
+            };
+
             let h_pipe = CreateNamedPipeW(
                 &wpipe,
                 PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 65536,
                 65536,
                 5000,
-                None,
+                sa_opt,
             );
+
+            if !p_sd.0.is_null() {
+                let _ = LocalFree(HLOCAL(p_sd.0));
+            }
 
             if h_pipe == INVALID_HANDLE_VALUE || h_pipe.is_invalid() {
                 let err = GetLastError();

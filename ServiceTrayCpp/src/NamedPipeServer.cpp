@@ -1,6 +1,7 @@
 #include "NamedPipeServer.h"
 #include "IpcProtocol.h"
 #include "Logger.h"
+#include <sddl.h>
 #include <vector>
 
 NamedPipeServer::NamedPipeServer(RequestHandler handler)
@@ -52,16 +53,34 @@ void NamedPipeServer::Stop() {
 
 void NamedPipeServer::ServerWorker() {
     while (running_.load()) {
+        PSECURITY_DESCRIPTOR pSD = nullptr;
+        SECURITY_ATTRIBUTES sa{};
+        SECURITY_ATTRIBUTES* pSA = nullptr;
+        // Restrict pipe access strictly to the Owner (current user)
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &pSD, nullptr)) {
+            sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+            sa.lpSecurityDescriptor = pSD;
+            sa.bInheritHandle = FALSE;
+            pSA = &sa;
+        } else {
+            LOG_WARN("Failed to create owner-only pipe security descriptor (error " + std::to_string(GetLastError()) + ")");
+        }
+
         HANDLE hPipe = CreateNamedPipeW(
             IpcProtocol::PIPE_NAME,
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             65536, // out buffer size
             65536, // in buffer size
             5000,  // default timeout ms
-            nullptr
+            pSA
         );
+
+        if (pSD) {
+            LocalFree(pSD);
+        }
 
         if (hPipe == INVALID_HANDLE_VALUE) {
             DWORD err = GetLastError();

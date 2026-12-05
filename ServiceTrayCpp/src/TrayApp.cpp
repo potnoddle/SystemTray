@@ -1268,17 +1268,19 @@ void TrayApp::RunCommand(const std::string& cmd, const std::string& name, const 
 void TrayApp::OpenUrlOrCommand(const std::string& target, const std::string& name) {
     if (target.empty()) return;
 
-    std::wstring wtarget = ToWide(target);
+    std::string lower = target;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
 
-    // If it starts with http:// or https://, open in default browser
-    if (target.rfind("http://", 0) == 0 || target.rfind("https://", 0) == 0) {
+    // Security: strictly allow http:// and https:// URLs only
+    if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0) {
+        std::wstring wtarget = ToWide(target);
         HINSTANCE hRes = ShellExecuteW(nullptr, L"open", wtarget.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         if ((INT_PTR)hRes <= 32) {
             ShowBalloon(L"Failed to open Web UI", ToWide(name));
         }
     } else {
-        // Run as command
-        RunCommand(target, name, "Open");
+        LOG_WARN("Blocked non-HTTP open target for '" + name + "': " + target);
+        ShowBalloon(L"Blocked unsafe open target", ToWide(name));
     }
 }
 

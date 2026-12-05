@@ -66,7 +66,7 @@ public sealed class NamedPipeServer : IDisposable
                     PipeDirection.InOut,
                     NamedPipeServerStream.MaxAllowedServerInstances,
                     PipeTransmissionMode.Message,
-                    PipeOptions.Asynchronous,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
                     65536,
                     65536);
 

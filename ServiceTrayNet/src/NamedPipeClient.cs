@@ -12,7 +12,7 @@ public static class NamedPipeClient
     {
         try
         {
-            using var client = new NamedPipeClientStream(".", IpcProtocol.PipeName, PipeDirection.InOut);
+            using var client = new NamedPipeClientStream(".", IpcProtocol.PipeName, PipeDirection.InOut, PipeOptions.CurrentUserOnly);
             client.Connect(timeoutMs);
             client.ReadMode = PipeTransmissionMode.Message;
 

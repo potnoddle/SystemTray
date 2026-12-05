@@ -47,9 +47,26 @@ public sealed class Logger
                 Trace.Write(banner);
                 _initialized = true;
             }
-            catch (Exception ex)
+            catch
             {
-                Trace.WriteLine($"Logger init failed: {ex.Message}");
+                try
+                {
+                    var fallbackDir = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "ServiceManager");
+                    Directory.CreateDirectory(fallbackDir);
+                    _logPath = Path.Combine(fallbackDir, "service_manager.log");
+                    RotateIfNecessary();
+
+                    var banner = $"{Environment.NewLine}=== ServiceManager Logging Started [{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] ==={Environment.NewLine}";
+                    File.AppendAllText(_logPath, banner);
+                    Trace.Write(banner);
+                    _initialized = true;
+                }
+                catch (Exception ex)
+                {
+                    Trace.WriteLine($"Logger init failed: {ex.Message}");
+                }
             }
         }
     }

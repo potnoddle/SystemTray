@@ -14,6 +14,17 @@ void Logger::Init(const std::filesystem::path& logPath, LogLevel minLevel) {
     RotateIfNecessary();
 
     fileStream_.open(logPath_, std::ios::app);
+    if (!fileStream_.is_open()) {
+        wchar_t localAppData[MAX_PATH]{};
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
+            std::filesystem::path fallbackPath = std::filesystem::path(localAppData) / "ServiceManager" / "service_manager.log";
+            std::filesystem::create_directories(fallbackPath.parent_path(), ec);
+            logPath_ = fallbackPath;
+            RotateIfNecessary();
+            fileStream_.open(logPath_, std::ios::app);
+        }
+    }
+
     if (fileStream_.is_open()) {
         std::string banner = "\n=== ServiceManager Logging Started [" + CurrentTimestamp() + "] ===\n";
         fileStream_ << banner << std::flush;

@@ -1027,7 +1027,8 @@ services:
         }
         else
         {
-            RunCommand(target, name, "Open");
+            Logger.Instance.Warn($"Blocked non-HTTP open target for '{name}': {target}");
+            _trayIcon.ShowBalloonTip(3000, "Blocked unsafe open target", name, ToolTipIcon.Warning);
         }
     }
 

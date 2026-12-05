@@ -528,6 +528,9 @@ LRESULT CALLBACK TrayApp::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             else if (e.type == MenuEntry::ServiceStop) {
                 instance_->StopServiceItem(e.serviceIndex);
             }
+            else if (e.type == MenuEntry::ServiceRestart) {
+                instance_->RestartServiceItem(e.serviceIndex);
+            }
             else if (e.type == MenuEntry::ServiceOpen) {
                 const auto& s = instance_->config_.services[e.serviceIndex];
                 std::string target = s.open;
@@ -572,8 +575,7 @@ LRESULT CALLBACK TrayApp::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         instance_->StopServiceItem(static_cast<size_t>(wParam));
         return 0;
     case WM_USER_IPC_RESTART:
-        instance_->StopServiceItem(static_cast<size_t>(wParam));
-        instance_->StartServiceItem(static_cast<size_t>(wParam));
+        instance_->RestartServiceItem(static_cast<size_t>(wParam));
         return 0;
     case WM_USER_IPC_START_GROUP: {
         std::unique_ptr<std::string> pGroup(reinterpret_cast<std::string*>(lParam));
@@ -664,37 +666,44 @@ void TrayApp::BuildMenu() {
         ServiceState st = GetServiceState(idx);
 
         HMENU sub = CreatePopupMenu();
-        UINT startId = nextId++;
-        UINT stopId  = nextId++;
-        UINT openId  = nextId++;
+        UINT startId   = nextId++;
+        UINT stopId    = nextId++;
+        UINT restartId = nextId++;
+        UINT openId    = nextId++;
 
-        UINT startFlags = MF_STRING;
-        UINT stopFlags  = MF_STRING;
-        UINT openFlags  = MF_STRING;
+        UINT startFlags   = MF_STRING;
+        UINT stopFlags    = MF_STRING;
+        UINT restartFlags = MF_STRING;
+        UINT openFlags    = MF_STRING;
 
         if (st == ServiceState::Running) {
             startFlags |= MF_GRAYED;
         } else if (st == ServiceState::Starting) {
-            startFlags |= MF_GRAYED;
+            startFlags   |= MF_GRAYED;
+            restartFlags |= MF_GRAYED;
         } else if (st == ServiceState::Stopping) {
-            stopFlags |= MF_GRAYED;
-            openFlags |= MF_GRAYED;
+            stopFlags    |= MF_GRAYED;
+            restartFlags |= MF_GRAYED;
+            openFlags    |= MF_GRAYED;
         } else {
-            stopFlags |= MF_GRAYED;
-            openFlags |= MF_GRAYED;
+            stopFlags    |= MF_GRAYED;
+            restartFlags |= MF_GRAYED;
+            openFlags    |= MF_GRAYED;
         }
 
         // Check if an open target is configured or inferrable from check_port
         bool hasOpen = !s.open.empty() || s.checkPort > 0;
 
-        AppendMenuW(sub, startFlags, startId, L"Start");
-        AppendMenuW(sub, stopFlags,  stopId,  L"Stop");
+        AppendMenuW(sub, startFlags,   startId,   L"Start");
+        AppendMenuW(sub, stopFlags,    stopId,    L"Stop");
+        AppendMenuW(sub, restartFlags, restartId, L"Restart");
         if (hasOpen) {
             AppendMenuW(sub, openFlags,  openId,  L"Open Web UI");
             menuMap_[openId]   = { MenuEntry::ServiceOpen,  idx, {} };
         }
-        menuMap_[startId] = { MenuEntry::ServiceStart, idx, {} };
-        menuMap_[stopId]  = { MenuEntry::ServiceStop,  idx, {} };
+        menuMap_[startId]   = { MenuEntry::ServiceStart,   idx, {} };
+        menuMap_[stopId]    = { MenuEntry::ServiceStop,    idx, {} };
+        menuMap_[restartId] = { MenuEntry::ServiceRestart, idx, {} };
 
         // Make the service item itself clickable as the default double/single click action (Toggle Start/Stop)
         UINT toggleId = nextId++;
@@ -732,37 +741,44 @@ void TrayApp::BuildMenu() {
             ServiceState st = GetServiceState(idx);
 
             HMENU sub = CreatePopupMenu();
-            UINT startId = nextId++;
-            UINT stopId  = nextId++;
-            UINT openId  = nextId++;
+            UINT startId   = nextId++;
+            UINT stopId    = nextId++;
+            UINT restartId = nextId++;
+            UINT openId    = nextId++;
 
-            UINT startFlags = MF_STRING;
-            UINT stopFlags  = MF_STRING;
-            UINT openFlags  = MF_STRING;
+            UINT startFlags   = MF_STRING;
+            UINT stopFlags    = MF_STRING;
+            UINT restartFlags = MF_STRING;
+            UINT openFlags    = MF_STRING;
 
             if (st == ServiceState::Running) {
                 startFlags |= MF_GRAYED;
             } else if (st == ServiceState::Starting) {
-                startFlags |= MF_GRAYED;
+                startFlags   |= MF_GRAYED;
+                restartFlags |= MF_GRAYED;
             } else if (st == ServiceState::Stopping) {
-                stopFlags |= MF_GRAYED;
-                openFlags |= MF_GRAYED;
+                stopFlags    |= MF_GRAYED;
+                restartFlags |= MF_GRAYED;
+                openFlags    |= MF_GRAYED;
             } else {
-                stopFlags |= MF_GRAYED;
-                openFlags |= MF_GRAYED;
+                stopFlags    |= MF_GRAYED;
+                restartFlags |= MF_GRAYED;
+                openFlags    |= MF_GRAYED;
             }
 
             // Check if an open target is configured or inferrable from check_port
             bool hasOpen = !s.open.empty() || s.checkPort > 0;
 
-            AppendMenuW(sub, startFlags, startId, L"Start");
-            AppendMenuW(sub, stopFlags,  stopId,  L"Stop");
+            AppendMenuW(sub, startFlags,   startId,   L"Start");
+            AppendMenuW(sub, stopFlags,    stopId,    L"Stop");
+            AppendMenuW(sub, restartFlags, restartId, L"Restart");
             if (hasOpen) {
                 AppendMenuW(sub, openFlags,  openId,  L"Open Web UI");
                 menuMap_[openId]   = { MenuEntry::ServiceOpen,  idx, {} };
             }
-            menuMap_[startId] = { MenuEntry::ServiceStart, idx, {} };
-            menuMap_[stopId]  = { MenuEntry::ServiceStop,  idx, {} };
+            menuMap_[startId]   = { MenuEntry::ServiceStart,   idx, {} };
+            menuMap_[stopId]    = { MenuEntry::ServiceStop,    idx, {} };
+            menuMap_[restartId] = { MenuEntry::ServiceRestart, idx, {} };
 
             // Make the service item inside the group menu directly clickable (Toggle Start/Stop)
             UINT toggleId = nextId++;
@@ -902,44 +918,125 @@ TrayApp::ServiceState TrayApp::GetServiceState(size_t index) {
     return states_[index].state;
 }
 
-void TrayApp::StartServiceItem(size_t index) {
-    std::string cmd;
-    std::string name;
-    {
-        std::lock_guard<std::mutex> lock(dataMutex_);
-        if (index >= config_.services.size()) return;
-        const auto& s = config_.services[index];
-        cmd = s.start;
-        name = s.name;
-        DWORD now = GetTickCount();
+std::vector<size_t> TrayApp::GetDependencyIndicesLocked(size_t index) const {
+    std::vector<size_t> deps;
+    if (index >= config_.services.size()) return deps;
+    const auto& s = config_.services[index];
 
-        if (index < states_.size()) {
-            states_[index].state = ServiceState::Starting;
-            states_[index].transitionStartTime = now;
-            if (s.autoOpen) {
-                states_[index].pendingAutoOpen = true;
-            }
+    auto addDep = [&](size_t j) {
+        if (j == index) return;
+        if (std::find(deps.begin(), deps.end(), j) == deps.end()) {
+            deps.push_back(j);
         }
+    };
 
-        // If this service requires Docker, also reflect Starting on any stopped Docker Desktop entry
-        if (s.requiresDocker) {
-            for (size_t i = 0; i < config_.services.size(); ++i) {
-                if (i == index) continue;
-                const auto& d = config_.services[i];
-                if ((d.checkProcess == "com.docker.backend.exe" || d.name == "Docker Desktop") &&
-                    i < states_.size() && states_[i].state == ServiceState::Stopped) {
-                    states_[i].state = ServiceState::Starting;
-                    states_[i].transitionStartTime = now;
-                }
+    for (const auto& depName : s.dependsOn) {
+        for (size_t j = 0; j < config_.services.size(); ++j) {
+            if (config_.services[j].name == depName) {
+                addDep(j);
+                break;
             }
         }
     }
 
+    bool isSelfDocker = (s.checkProcess == "com.docker.backend.exe" || s.name == "Docker Desktop");
+    if (s.requiresDocker && !isSelfDocker) {
+        for (size_t j = 0; j < config_.services.size(); ++j) {
+            const auto& d = config_.services[j];
+            if (d.checkProcess == "com.docker.backend.exe" || d.name == "Docker Desktop") {
+                addDep(j);
+                break;
+            }
+        }
+    }
+
+    return deps;
+}
+
+void TrayApp::StartServiceItem(size_t index) {
+    std::set<size_t> visited;
+    StartServiceItemInternal(index, visited);
     UpdateTrayIcon();
-    RunCommand(cmd, name, "Start");
+}
+
+void TrayApp::StartServiceItemInternal(size_t index, std::set<size_t>& visited) {
+    if (!visited.insert(index).second) return;
+
+    ServiceItem svcCopy;
+    ServiceState curState = ServiceState::Stopped;
+    std::vector<size_t> deps;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        if (index >= config_.services.size()) return;
+        svcCopy = config_.services[index];
+        if (index < states_.size()) {
+            curState = states_[index].state;
+        }
+        deps = GetDependencyIndicesLocked(index);
+    }
+
+    // Idempotent check: already Running or Starting -> do not re-run start
+    if (curState == ServiceState::Running || curState == ServiceState::Starting) {
+        LOG_INFO("Skipping start for '" + svcCopy.name + "': already " +
+                 (curState == ServiceState::Running ? "Running" : "Starting"));
+        return;
+    }
+
+    // Also perform live check in case service started externally since last poll
+    if (curState == ServiceState::Stopped && CheckServiceRunning(svcCopy)) {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        if (index < states_.size()) {
+            states_[index].state = ServiceState::Running;
+            states_[index].pendingStart = false;
+        }
+        LOG_INFO("Skipping start for '" + svcCopy.name + "': already running live");
+        return;
+    }
+
+    // Ensure all dependencies are started first
+    for (size_t depIdx : deps) {
+        StartServiceItemInternal(depIdx, visited);
+    }
+
+    bool waitForDeps = false;
+    std::string cmd;
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        if (index >= config_.services.size() || index >= states_.size()) return;
+        const auto& s = config_.services[index];
+        cmd = s.start;
+        name = s.name;
+
+        for (size_t depIdx : deps) {
+            if (depIdx < states_.size() && states_[depIdx].state != ServiceState::Running) {
+                waitForDeps = true;
+                break;
+            }
+        }
+
+        DWORD now = GetTickCount();
+        states_[index].state = ServiceState::Starting;
+        states_[index].transitionStartTime = now;
+        states_[index].pendingStart = waitForDeps;
+        states_[index].pendingRestart = false;
+        if (s.autoOpen) {
+            states_[index].pendingAutoOpen = true;
+        }
+    }
+
+    if (waitForDeps) {
+        LOG_INFO("Queued start for '" + name + "': waiting for dependencies to become Running.");
+    } else {
+        RunCommand(cmd, name, "Start");
+    }
 }
 
 void TrayApp::StopServiceItem(size_t index) {
+    StopServiceItemInternal(index, false);
+}
+
+void TrayApp::StopServiceItemInternal(size_t index, bool keepPendingRestart) {
     std::string cmd;
     std::string name;
     {
@@ -952,10 +1049,42 @@ void TrayApp::StopServiceItem(size_t index) {
             states_[index].state = ServiceState::Stopping;
             states_[index].transitionStartTime = GetTickCount();
             states_[index].pendingAutoOpen = false;
+            states_[index].pendingStart = false;
+            if (!keepPendingRestart) {
+                states_[index].pendingRestart = false;
+            }
         }
     }
     UpdateTrayIcon();
     RunCommand(cmd, name, "Stop");
+}
+
+void TrayApp::RestartServiceItem(size_t index) {
+    ServiceState st = ServiceState::Stopped;
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        if (index >= config_.services.size() || index >= states_.size()) return;
+        st = states_[index].state;
+        name = config_.services[index].name;
+        if (st == ServiceState::Stopping) {
+            states_[index].pendingRestart = true;
+            LOG_INFO("Restart queued for '" + name + "' while stopping.");
+            return;
+        }
+        if (st == ServiceState::Running || st == ServiceState::Starting) {
+            states_[index].pendingRestart = true;
+            states_[index].pendingStart = false;
+        }
+    }
+
+    if (st == ServiceState::Running || st == ServiceState::Starting) {
+        LOG_INFO("Restarting '" + name + "': stopping first.");
+        StopServiceItemInternal(index, true);
+    } else {
+        LOG_INFO("Restarting '" + name + "': currently stopped, starting directly.");
+        StartServiceItem(index);
+    }
 }
 
 void TrayApp::ToggleService(size_t index) {
@@ -993,6 +1122,8 @@ void TrayApp::UpdateServiceStates() {
 
     DWORD now = GetTickCount();
     std::vector<std::pair<std::string, std::string>> toOpen;
+    std::vector<std::pair<std::string, std::string>> toStart;
+    std::vector<size_t> toRestart;
 
     {
         std::lock_guard<std::mutex> lock(dataMutex_);
@@ -1006,7 +1137,32 @@ void TrayApp::UpdateServiceStates() {
                     : 15000;
 
                 if (cur.state == ServiceState::Starting) {
-                    if (isRunning) {
+                    if (cur.pendingStart) {
+                        auto deps = GetDependencyIndicesLocked(i);
+                        bool allDepsRunning = true;
+                        bool anyDepFailed = false;
+                        for (size_t depIdx : deps) {
+                            if (depIdx < states_.size()) {
+                                if (states_[depIdx].state != ServiceState::Running) {
+                                    allDepsRunning = false;
+                                    if (states_[depIdx].state == ServiceState::Stopped) {
+                                        anyDepFailed = true;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (allDepsRunning) {
+                            cur.pendingStart = false;
+                            cur.transitionStartTime = now;
+                            toStart.emplace_back(s.start, s.name);
+                        } else if (anyDepFailed || now - cur.transitionStartTime > 120000) {
+                            cur.pendingStart = false;
+                            cur.pendingAutoOpen = false;
+                            cur.state = ServiceState::Stopped;
+                            LOG_WARN("Dependency startup failed or timed out for '" + s.name + "'");
+                        }
+                    } else if (isRunning) {
                         cur.state = ServiceState::Running;
                         if (cur.pendingAutoOpen) {
                             cur.pendingAutoOpen = false;
@@ -1027,8 +1183,13 @@ void TrayApp::UpdateServiceStates() {
                     if (!isRunning) {
                         cur.state = ServiceState::Stopped;
                         cur.pendingAutoOpen = false;
+                        if (cur.pendingRestart) {
+                            cur.pendingRestart = false;
+                            toRestart.push_back(i);
+                        }
                     } else if (now - cur.transitionStartTime > 15000) { // 15s timeout
                         cur.state = ServiceState::Running;
+                        cur.pendingRestart = false;
                     }
                 }
                 else {
@@ -1041,6 +1202,12 @@ void TrayApp::UpdateServiceStates() {
         }
     }
 
+    for (const auto& [cmd, name] : toStart) {
+        RunCommand(cmd, name, "Start");
+    }
+    for (size_t idx : toRestart) {
+        StartServiceItem(idx);
+    }
     for (const auto& [target, name] : toOpen) {
         OpenUrlOrCommand(target, name);
     }
@@ -1213,11 +1380,13 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
     else if (action == "start") {
         std::string target = JsonHelper::GetStringField(reqJson, "service");
         int foundIdx = -1;
+        ServiceState curSt = ServiceState::Stopped;
         {
             std::lock_guard<std::mutex> lock(dataMutex_);
             for (size_t i = 0; i < config_.services.size(); ++i) {
                 if (config_.services[i].name == target) {
                     foundIdx = (int)i;
+                    if (i < states_.size()) curSt = states_[i].state;
                     break;
                 }
             }
@@ -1225,6 +1394,12 @@ std::string TrayApp::HandleIpcRequest(const std::string& reqJson) {
         if (foundIdx < 0) {
             LOG_WARN("IPC start requested for unknown service: " + target);
             return "{\"status\":\"error\",\"error\":\"Service not found: " + JsonHelper::Escape(target) + "\"}";
+        }
+        if (curSt == ServiceState::Running) {
+            return "{\"status\":\"ok\",\"message\":\"" + JsonHelper::Escape(target) + " is already running (use restart to stop and start it)\"}";
+        }
+        if (curSt == ServiceState::Starting) {
+            return "{\"status\":\"ok\",\"message\":\"" + JsonHelper::Escape(target) + " is already starting\"}";
         }
         PostMessageW(hwnd_, WM_USER_IPC_START, (WPARAM)foundIdx, 0);
         return "{\"status\":\"ok\",\"message\":\"Start initiated for " + JsonHelper::Escape(target) + "\"}";

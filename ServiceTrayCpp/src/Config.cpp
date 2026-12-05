@@ -28,6 +28,23 @@ bool ParseBool(const std::string& val) {
     return val == "true" || val == "1" || val == "yes";
 }
 
+void ParseDependsOnInline(ServiceItem& item, const std::string& rawVal) {
+    std::string v = Trim(rawVal);
+    if (v.empty()) return;
+    if (v.front() == '[' && v.back() == ']') {
+        std::string inner = v.substr(1, v.size() - 2);
+        std::istringstream ss(inner);
+        std::string tok;
+        while (std::getline(ss, tok, ',')) {
+            std::string name = Unquote(Trim(tok));
+            if (!name.empty()) item.dependsOn.push_back(name);
+        }
+    } else {
+        std::string name = Unquote(v);
+        if (!name.empty()) item.dependsOn.push_back(name);
+    }
+}
+
 void ApplyServiceProperty(ServiceItem& item, const std::string& key, const std::string& val) {
     if (key == "name") item.name = val;
     else if (key == "start") item.start = val;
@@ -38,6 +55,7 @@ void ApplyServiceProperty(ServiceItem& item, const std::string& key, const std::
     else if (key == "group") item.group = val;
     else if (key == "check_port" || key == "port") item.checkPort = std::atoi(val.c_str());
     else if (key == "check_process" || key == "process") item.checkProcess = val;
+    else if (key == "depends_on" || key == "dependson") ParseDependsOnInline(item, val);
 }
 
 // Very small YAML subset parser tailored to our schema.
@@ -53,6 +71,7 @@ std::optional<Config> ParseSimpleYaml(const std::string& content) {
 
     ServiceItem current;
     bool inService = false;
+    bool inDependsOn = false;
     std::string currentGroupKey;
 
     auto flushService = [&]() {
@@ -61,6 +80,7 @@ std::optional<Config> ParseSimpleYaml(const std::string& content) {
         }
         current = {};
         inService = false;
+        inDependsOn = false;
     };
 
     while (std::getline(in, line)) {
@@ -95,17 +115,31 @@ std::optional<Config> ParseSimpleYaml(const std::string& content) {
         }
 
         if (section == Section::Services) {
-            // New list item
+            // New list item or depends_on item
             if (line.rfind("- ", 0) == 0 || line == "-") {
+                std::string rest = (line.size() > 2) ? Trim(line.substr(1)) : "";
+                bool isDependsOnItem = false;
+                if (inService && inDependsOn && !rest.empty()) {
+                    if (rest.front() == '"' || rest.front() == '\'' || rest.find(':') == std::string::npos) {
+                        isDependsOnItem = true;
+                    }
+                }
+                if (isDependsOnItem) {
+                    std::string dep = Unquote(rest);
+                    if (!dep.empty()) current.dependsOn.push_back(dep);
+                    continue;
+                }
+
                 flushService();
                 inService = true;
                 // handle inline "- name: value" form
-                if (line.size() > 2) {
-                    auto rest = Trim(line.substr(1));
+                if (!rest.empty()) {
                     auto colon = rest.find(':');
                     if (colon != std::string::npos) {
                         auto key = Trim(rest.substr(0, colon));
-                        auto val = Unquote(Trim(rest.substr(colon + 1)));
+                        auto rawVal = Trim(rest.substr(colon + 1));
+                        inDependsOn = (key == "depends_on" || key == "dependson") && rawVal.empty();
+                        auto val = (key == "depends_on" || key == "dependson") ? rawVal : Unquote(rawVal);
                         ApplyServiceProperty(current, key, val);
                     }
                 }
@@ -116,7 +150,9 @@ std::optional<Config> ParseSimpleYaml(const std::string& content) {
                 auto colon = line.find(':');
                 if (colon == std::string::npos) continue;
                 auto key = Trim(line.substr(0, colon));
-                auto val = Unquote(Trim(line.substr(colon + 1)));
+                auto rawVal = Trim(line.substr(colon + 1));
+                inDependsOn = (key == "depends_on" || key == "dependson") && rawVal.empty();
+                auto val = (key == "depends_on" || key == "dependson") ? rawVal : Unquote(rawVal);
                 ApplyServiceProperty(current, key, val);
             }
         }

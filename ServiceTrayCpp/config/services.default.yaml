@@ -11,6 +11,7 @@
 #   check_port:      TCP port to check for running state (optional)
 #   check_process:   Process name to check for running state (optional)
 #   requires_docker: Set true if service depends on Docker Desktop (optional)
+#   depends_on:      List of service names to start before this service (optional)
 
 services:
   # Example 1: Web Application / Dev Server checked via TCP port

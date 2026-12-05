@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include "Config.h"
 
 class NamedPipeServer;
@@ -53,13 +54,19 @@ private:
         ServiceState state = ServiceState::Stopped;
         DWORD transitionStartTime = 0; // GetTickCount()
         bool pendingAutoOpen = false;  // Opened automatically once when reaching Running
+        bool pendingStart = false;     // Queued behind dependency startup
+        bool pendingRestart = false;   // Queued to start once stop completes
     };
 
     void UpdateServiceStates();
     ServiceState GetServiceState(size_t index);
     bool CheckServiceRunning(const ServiceItem& s);
+    std::vector<size_t> GetDependencyIndicesLocked(size_t index) const;
     void StartServiceItem(size_t index);
+    void StartServiceItemInternal(size_t index, std::set<size_t>& visited);
     void StopServiceItem(size_t index);
+    void StopServiceItemInternal(size_t index, bool keepPendingRestart);
+    void RestartServiceItem(size_t index);
     void ToggleService(size_t index);
 
     HINSTANCE hInst_ = nullptr;
@@ -123,7 +130,7 @@ private:
     static LRESULT CALLBACK MenuMsgFilterProc(int nCode, WPARAM wParam, LPARAM lParam);
 
     struct MenuEntry {
-        enum Type { ServiceStart, ServiceStop, ServiceToggle, ServiceOpen, GroupStartAll, GroupStopAll };
+        enum Type { ServiceStart, ServiceStop, ServiceRestart, ServiceToggle, ServiceOpen, GroupStartAll, GroupStopAll };
         Type type;
         size_t serviceIndex = 0;
         std::string groupName;

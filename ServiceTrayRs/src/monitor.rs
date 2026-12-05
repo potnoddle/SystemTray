@@ -49,6 +49,8 @@ pub struct RuntimeServiceState {
     pub state: ServiceState,
     pub transition_start_ms: u64,
     pub pending_auto_open: bool,
+    pub pending_start: bool,
+    pub pending_restart: bool,
 }
 
 impl Default for ServiceState {

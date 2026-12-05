@@ -23,6 +23,8 @@ pub struct ServiceItem {
     pub check_port: u16,
     #[serde(default)]
     pub check_process: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

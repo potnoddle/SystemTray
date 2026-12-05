@@ -523,18 +523,26 @@ services:
 
         var startItem = new ToolStripMenuItem("Start", null, (_, _) => StartServiceItem(idx));
         var stopItem = new ToolStripMenuItem("Stop", null, (_, _) => StopServiceItem(idx));
+        var restartItem = new ToolStripMenuItem("Restart", null, (_, _) => RestartServiceItem(idx));
 
-        if (st == ServiceState.Running || st == ServiceState.Starting)
+        if (st == ServiceState.Running)
         {
             startItem.Enabled = false;
+        }
+        else if (st == ServiceState.Starting)
+        {
+            startItem.Enabled = false;
+            restartItem.Enabled = false;
         }
         else
         {
             stopItem.Enabled = false;
+            restartItem.Enabled = false;
         }
 
         item.DropDownItems.Add(startItem);
         item.DropDownItems.Add(stopItem);
+        item.DropDownItems.Add(restartItem);
 
         bool hasOpen = !string.IsNullOrWhiteSpace(svc.Open) || svc.CheckPort > 0;
         if (hasOpen)
@@ -556,51 +564,131 @@ services:
         return item;
     }
 
+    private List<int> GetDependencyIndicesLocked(int index)
+    {
+        var deps = new List<int>();
+        if (index < 0 || index >= _config.Services.Count) return deps;
+        var s = _config.Services[index];
+
+        void AddDep(int j)
+        {
+            if (j == index || deps.Contains(j)) return;
+            deps.Add(j);
+        }
+
+        if (s.DependsOn != null)
+        {
+            foreach (var depName in s.DependsOn)
+            {
+                int found = _config.Services.FindIndex(x => x.Name == depName);
+                if (found >= 0) AddDep(found);
+            }
+        }
+
+        bool isSelfDocker = string.Equals(s.CheckProcess, "com.docker.backend.exe", StringComparison.OrdinalIgnoreCase) ||
+                            s.Name == "Docker Desktop";
+        if (s.RequiresDocker && !isSelfDocker)
+        {
+            int dockerIdx = _config.Services.FindIndex(d =>
+                string.Equals(d.CheckProcess, "com.docker.backend.exe", StringComparison.OrdinalIgnoreCase) ||
+                d.Name == "Docker Desktop");
+            if (dockerIdx >= 0) AddDep(dockerIdx);
+        }
+
+        return deps;
+    }
+
     private void StartServiceItem(int index)
     {
+        var visited = new HashSet<int>();
+        StartServiceItemInternal(index, visited);
+        UpdateTrayIcon();
+    }
+
+    private void StartServiceItemInternal(int index, HashSet<int> visited)
+    {
+        if (!visited.Add(index)) return;
+
+        ServiceItem? svcCopy;
+        ServiceState curState = ServiceState.Stopped;
+        List<int> deps;
+
+        lock (_dataLock)
+        {
+            if (index < 0 || index >= _config.Services.Count) return;
+            svcCopy = _config.Services[index];
+            if (index < _states.Count) curState = _states[index].State;
+            deps = GetDependencyIndicesLocked(index);
+        }
+
+        if (curState == ServiceState.Running || curState == ServiceState.Starting)
+        {
+            Logger.Instance.Info($"Skipping start for '{svcCopy.Name}': already {curState}");
+            return;
+        }
+
+        if (curState == ServiceState.Stopped && CheckServiceRunning(svcCopy))
+        {
+            lock (_dataLock)
+            {
+                if (index < _states.Count)
+                {
+                    _states[index].State = ServiceState.Running;
+                    _states[index].PendingStart = false;
+                }
+            }
+            Logger.Instance.Info($"Skipping start for '{svcCopy.Name}': already running live");
+            return;
+        }
+
+        foreach (int depIdx in deps)
+        {
+            StartServiceItemInternal(depIdx, visited);
+        }
+
+        bool waitForDeps = false;
         string cmd;
         string name;
 
         lock (_dataLock)
         {
-            if (index < 0 || index >= _config.Services.Count) return;
+            if (index < 0 || index >= _config.Services.Count || index >= _states.Count) return;
             var svc = _config.Services[index];
             cmd = svc.Start;
             name = svc.Name;
-            long now = Environment.TickCount64;
 
-            if (index < _states.Count)
+            foreach (int depIdx in deps)
             {
-                _states[index].State = ServiceState.Starting;
-                _states[index].TransitionStartTick = now;
-                if (svc.AutoOpen)
+                if (depIdx < _states.Count && _states[depIdx].State != ServiceState.Running)
                 {
-                    _states[index].PendingAutoOpen = true;
+                    waitForDeps = true;
+                    break;
                 }
             }
 
-            if (svc.RequiresDocker)
+            _states[index].State = ServiceState.Starting;
+            _states[index].TransitionStartTick = Environment.TickCount64;
+            _states[index].PendingStart = waitForDeps;
+            _states[index].PendingRestart = false;
+            if (svc.AutoOpen)
             {
-                for (int i = 0; i < _config.Services.Count; i++)
-                {
-                    if (i == index) continue;
-                    var d = _config.Services[i];
-                    if ((string.Equals(d.CheckProcess, "com.docker.backend.exe", StringComparison.OrdinalIgnoreCase) ||
-                         d.Name == "Docker Desktop") &&
-                        i < _states.Count && _states[i].State == ServiceState.Stopped)
-                    {
-                        _states[i].State = ServiceState.Starting;
-                        _states[i].TransitionStartTick = now;
-                    }
-                }
+                _states[index].PendingAutoOpen = true;
             }
         }
 
-        UpdateTrayIcon();
-        RunCommand(cmd, name, "Start");
+        if (waitForDeps)
+        {
+            Logger.Instance.Info($"Queued start for '{name}': waiting for dependencies to become Running.");
+        }
+        else
+        {
+            RunCommand(cmd, name, "Start");
+        }
     }
 
-    private void StopServiceItem(int index)
+    private void StopServiceItem(int index) => StopServiceItemInternal(index, keepPendingRestart: false);
+
+    private void StopServiceItemInternal(int index, bool keepPendingRestart)
     {
         string cmd;
         string name;
@@ -617,11 +705,52 @@ services:
                 _states[index].State = ServiceState.Stopping;
                 _states[index].TransitionStartTick = Environment.TickCount64;
                 _states[index].PendingAutoOpen = false;
+                _states[index].PendingStart = false;
+                if (!keepPendingRestart)
+                {
+                    _states[index].PendingRestart = false;
+                }
             }
         }
 
         UpdateTrayIcon();
         RunCommand(cmd, name, "Stop");
+    }
+
+    private void RestartServiceItem(int index)
+    {
+        ServiceState st;
+        string name;
+
+        lock (_dataLock)
+        {
+            if (index < 0 || index >= _config.Services.Count || index >= _states.Count) return;
+            st = _states[index].State;
+            name = _config.Services[index].Name;
+
+            if (st == ServiceState.Stopping)
+            {
+                _states[index].PendingRestart = true;
+                Logger.Instance.Info($"Restart queued for '{name}' while stopping.");
+                return;
+            }
+            if (st == ServiceState.Running || st == ServiceState.Starting)
+            {
+                _states[index].PendingRestart = true;
+                _states[index].PendingStart = false;
+            }
+        }
+
+        if (st == ServiceState.Running || st == ServiceState.Starting)
+        {
+            Logger.Instance.Info($"Restarting '{name}': stopping first.");
+            StopServiceItemInternal(index, keepPendingRestart: true);
+        }
+        else
+        {
+            Logger.Instance.Info($"Restarting '{name}': currently stopped, starting directly.");
+            StartServiceItem(index);
+        }
     }
 
     private void ToggleService(int index)
@@ -687,6 +816,8 @@ services:
 
         long now = Environment.TickCount64;
         var toOpen = new List<(string target, string name)>();
+        var toStart = new List<(string cmd, string name)>();
+        var toRestart = new List<int>();
 
         lock (_dataLock)
         {
@@ -706,7 +837,38 @@ services:
 
                     if (cur.State == ServiceState.Starting)
                     {
-                        if (isRunning)
+                        if (cur.PendingStart)
+                        {
+                            var deps = GetDependencyIndicesLocked(i);
+                            bool allDepsRunning = true;
+                            bool anyDepFailed = false;
+                            foreach (int depIdx in deps)
+                            {
+                                if (depIdx < _states.Count && _states[depIdx].State != ServiceState.Running)
+                                {
+                                    allDepsRunning = false;
+                                    if (_states[depIdx].State == ServiceState.Stopped)
+                                    {
+                                        anyDepFailed = true;
+                                    }
+                                }
+                            }
+
+                            if (allDepsRunning)
+                            {
+                                cur.PendingStart = false;
+                                cur.TransitionStartTick = now;
+                                toStart.Add((svc.Start, svc.Name));
+                            }
+                            else if (anyDepFailed || now - cur.TransitionStartTick > 120000)
+                            {
+                                cur.PendingStart = false;
+                                cur.PendingAutoOpen = false;
+                                cur.State = ServiceState.Stopped;
+                                Logger.Instance.Warn($"Dependency startup failed or timed out for '{svc.Name}'");
+                            }
+                        }
+                        else if (isRunning)
                         {
                             cur.State = ServiceState.Running;
                             if (cur.PendingAutoOpen)
@@ -733,10 +895,16 @@ services:
                         {
                             cur.State = ServiceState.Stopped;
                             cur.PendingAutoOpen = false;
+                            if (cur.PendingRestart)
+                            {
+                                cur.PendingRestart = false;
+                                toRestart.Add(i);
+                            }
                         }
                         else if (now - cur.TransitionStartTick > 15000)
                         {
                             cur.State = ServiceState.Running;
+                            cur.PendingRestart = false;
                         }
                     }
                     else
@@ -751,6 +919,14 @@ services:
             }
         }
 
+        foreach (var (cmd, name) in toStart)
+        {
+            RunCommand(cmd, name, "Start");
+        }
+        foreach (int idx in toRestart)
+        {
+            StartServiceItem(idx);
+        }
         foreach (var (target, name) in toOpen)
         {
             OpenUrlOrCommand(target, name);
@@ -973,9 +1149,14 @@ services:
             {
                 string target = root.TryGetProperty("service", out var sProp) ? sProp.GetString() ?? "" : "";
                 int foundIdx = -1;
+                ServiceState curSt = ServiceState.Stopped;
                 lock (_dataLock)
                 {
                     foundIdx = _config.Services.FindIndex(s => s.Name == target);
+                    if (foundIdx >= 0 && foundIdx < _states.Count)
+                    {
+                        curSt = _states[foundIdx].State;
+                    }
                 }
 
                 if (foundIdx < 0)
@@ -984,15 +1165,23 @@ services:
                     return JsonSerializer.Serialize(new { status = "error", error = $"Service not found: {target}" });
                 }
 
+                if (action == IpcProtocol.CmdStart)
+                {
+                    if (curSt == ServiceState.Running)
+                    {
+                        return JsonSerializer.Serialize(new { status = "ok", message = $"{target} is already running (use restart to stop and start it)" });
+                    }
+                    if (curSt == ServiceState.Starting)
+                    {
+                        return JsonSerializer.Serialize(new { status = "ok", message = $"{target} is already starting" });
+                    }
+                }
+
                 _uiDispatcher.BeginInvoke(() =>
                 {
                     if (action == IpcProtocol.CmdStart) StartServiceItem(foundIdx);
                     else if (action == IpcProtocol.CmdStop) StopServiceItem(foundIdx);
-                    else
-                    {
-                        StopServiceItem(foundIdx);
-                        StartServiceItem(foundIdx);
-                    }
+                    else RestartServiceItem(foundIdx);
                 });
 
                 string verb = action == IpcProtocol.CmdStart ? "Start" : action == IpcProtocol.CmdStop ? "Stop" : "Restart";

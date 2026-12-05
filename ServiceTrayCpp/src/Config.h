@@ -15,6 +15,7 @@ struct ServiceItem {
     std::string group;   // empty = ungrouped
     int checkPort = 0;   // 0 = none
     std::string checkProcess; // e.g. "llama-server.exe" or "hermes.exe"
+    std::vector<std::string> dependsOn; // optional list of service names this service depends on
 };
 
 struct GroupInfo {

@@ -11,7 +11,7 @@ use crate::logger;
 use crate::monitor::{check_service_running, RuntimeServiceState, ServiceState, TrayStatus};
 use crate::pipe_server::NamedPipeServer;
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -59,6 +59,7 @@ const WM_USER_IPC_STOP_GROUP: u32 = WM_USER + 104;
 enum MenuAction {
     ServiceStart(usize),
     ServiceStop(usize),
+    ServiceRestart(usize),
     ServiceToggle(usize),
     ServiceOpen(usize),
     GroupStartAll(usize), // index into group_names
@@ -128,6 +129,38 @@ fn copy_wide_trunc(dst: &mut [u16], src: &str) {
     for (i, ch) in src.encode_utf16().take(max_len).enumerate() {
         dst[i] = ch;
     }
+}
+
+fn get_dependency_indices_locked(cfg: &Config, index: usize) -> Vec<usize> {
+    let mut deps = Vec::new();
+    let Some(s) = cfg.services.get(index) else {
+        return deps;
+    };
+
+    let mut add_dep = |j: usize| {
+        if j != index && !deps.contains(&j) {
+            deps.push(j);
+        }
+    };
+
+    for dep_name in &s.depends_on {
+        if let Some(j) = cfg.services.iter().position(|x| &x.name == dep_name) {
+            add_dep(j);
+        }
+    }
+
+    let is_self_docker =
+        s.check_process.eq_ignore_ascii_case("com.docker.backend.exe") || s.name == "Docker Desktop";
+    if s.requires_docker && !is_self_docker {
+        if let Some(j) = cfg.services.iter().position(|d| {
+            d.check_process.eq_ignore_ascii_case("com.docker.backend.exe")
+                || d.name == "Docker Desktop"
+        }) {
+            add_dep(j);
+        }
+    }
+
+    deps
 }
 
 impl AppContext {
@@ -356,13 +389,15 @@ impl AppContext {
         let running_results: Vec<bool> = services_copy.iter().map(check_service_running).collect();
         let now = unsafe { GetTickCount64() };
         let mut to_open: Vec<(String, String)> = Vec::new();
+        let mut to_start: Vec<(String, String)> = Vec::new();
+        let mut to_restart: Vec<usize> = Vec::new();
 
         {
             let mut guard = self.shared.lock().unwrap();
             if guard.states.len() == services_copy.len() {
                 for (i, s) in services_copy.iter().enumerate() {
                     let is_running = running_results[i];
-                    let cur = &mut guard.states[i];
+                    let deps = get_dependency_indices_locked(&guard.config, i);
                     let start_timeout_ms: u64 = if s.requires_docker
                         || s.check_process.eq_ignore_ascii_case("com.docker.backend.exe")
                         || s.name == "Docker Desktop"
@@ -372,12 +407,40 @@ impl AppContext {
                         15_000
                     };
 
-                    match cur.state {
+                    let cur_state = guard.states[i].state;
+                    let cur_pending_start = guard.states[i].pending_start;
+                    let cur_transition_ms = guard.states[i].transition_start_ms;
+
+                    match cur_state {
                         ServiceState::Starting => {
-                            if is_running {
-                                cur.state = ServiceState::Running;
-                                if cur.pending_auto_open {
-                                    cur.pending_auto_open = false;
+                            if cur_pending_start {
+                                let mut all_deps_running = true;
+                                let mut any_dep_failed = false;
+                                for dep_idx in deps {
+                                    if let Some(dep_st) = guard.states.get(dep_idx) {
+                                        if dep_st.state != ServiceState::Running {
+                                            all_deps_running = false;
+                                            if dep_st.state == ServiceState::Stopped {
+                                                any_dep_failed = true;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if all_deps_running {
+                                    guard.states[i].pending_start = false;
+                                    guard.states[i].transition_start_ms = now;
+                                    to_start.push((s.start.clone(), s.name.clone()));
+                                } else if any_dep_failed || now.saturating_sub(cur_transition_ms) > 120_000 {
+                                    guard.states[i].pending_start = false;
+                                    guard.states[i].pending_auto_open = false;
+                                    guard.states[i].state = ServiceState::Stopped;
+                                    logger::warn(&format!("Dependency startup failed or timed out for '{}'", s.name));
+                                }
+                            } else if is_running {
+                                guard.states[i].state = ServiceState::Running;
+                                if guard.states[i].pending_auto_open {
+                                    guard.states[i].pending_auto_open = false;
                                     let target = if !s.open.is_empty() {
                                         s.open.clone()
                                     } else if s.check_port > 0 {
@@ -389,27 +452,32 @@ impl AppContext {
                                         to_open.push((target, s.name.clone()));
                                     }
                                 }
-                            } else if now.saturating_sub(cur.transition_start_ms) > start_timeout_ms {
-                                cur.state = ServiceState::Stopped;
-                                cur.pending_auto_open = false;
+                            } else if now.saturating_sub(cur_transition_ms) > start_timeout_ms {
+                                guard.states[i].state = ServiceState::Stopped;
+                                guard.states[i].pending_auto_open = false;
                             }
                         }
                         ServiceState::Stopping => {
                             if !is_running {
-                                cur.state = ServiceState::Stopped;
-                                cur.pending_auto_open = false;
-                            } else if now.saturating_sub(cur.transition_start_ms) > 15_000 {
-                                cur.state = ServiceState::Running;
+                                guard.states[i].state = ServiceState::Stopped;
+                                guard.states[i].pending_auto_open = false;
+                                if guard.states[i].pending_restart {
+                                    guard.states[i].pending_restart = false;
+                                    to_restart.push(i);
+                                }
+                            } else if now.saturating_sub(cur_transition_ms) > 15_000 {
+                                guard.states[i].state = ServiceState::Running;
+                                guard.states[i].pending_restart = false;
                             }
                         }
                         _ => {
-                            cur.state = if is_running {
+                            guard.states[i].state = if is_running {
                                 ServiceState::Running
                             } else {
                                 ServiceState::Stopped
                             };
                             if !is_running {
-                                cur.pending_auto_open = false;
+                                guard.states[i].pending_auto_open = false;
                             }
                         }
                     }
@@ -417,6 +485,12 @@ impl AppContext {
             }
         }
 
+        for (cmd, name) in to_start {
+            self.run_command(&cmd, &name, "Start");
+        }
+        for idx in to_restart {
+            self.start_service_item(idx);
+        }
         for (target, name) in to_open {
             self.open_url_or_command(&target, &name);
         }
@@ -425,48 +499,98 @@ impl AppContext {
     }
 
     fn start_service_item(&mut self, index: usize) {
-        let (cmd, name) = {
-            let mut guard = self.shared.lock().unwrap();
+        let mut visited = HashSet::new();
+        self.start_service_item_internal(index, &mut visited);
+        self.update_tray_icon(false);
+    }
+
+    fn start_service_item_internal(&mut self, index: usize, visited: &mut HashSet<usize>) {
+        if !visited.insert(index) {
+            return;
+        }
+
+        let (svc_copy, cur_state, deps) = {
+            let guard = self.shared.lock().unwrap();
             if index >= guard.config.services.len() {
                 return;
             }
             let s = guard.config.services[index].clone();
-            let now = unsafe { GetTickCount64() };
-            if index < guard.states.len() {
-                guard.states[index].state = ServiceState::Starting;
-                guard.states[index].transition_start_ms = now;
-                if s.auto_open {
-                    guard.states[index].pending_auto_open = true;
-                }
-            }
-
-            if s.requires_docker {
-                for i in 0..guard.config.services.len() {
-                    if i == index {
-                        continue;
-                    }
-                    let is_docker = guard.config.services[i]
-                        .check_process
-                        .eq_ignore_ascii_case("com.docker.backend.exe")
-                        || guard.config.services[i].name == "Docker Desktop";
-                    if is_docker
-                        && i < guard.states.len()
-                        && guard.states[i].state == ServiceState::Stopped
-                    {
-                        guard.states[i].state = ServiceState::Starting;
-                        guard.states[i].transition_start_ms = now;
-                    }
-                }
-            }
-
-            (s.start, s.name)
+            let st = guard
+                .states
+                .get(index)
+                .map(|r| r.state)
+                .unwrap_or(ServiceState::Stopped);
+            let deps = get_dependency_indices_locked(&guard.config, index);
+            (s, st, deps)
         };
 
-        self.update_tray_icon(false);
-        self.run_command(&cmd, &name, "Start");
+        if cur_state == ServiceState::Running || cur_state == ServiceState::Starting {
+            logger::info(&format!(
+                "Skipping start for '{}': already {}",
+                svc_copy.name,
+                cur_state.as_str()
+            ));
+            return;
+        }
+
+        if cur_state == ServiceState::Stopped && check_service_running(&svc_copy) {
+            let mut guard = self.shared.lock().unwrap();
+            if let Some(st) = guard.states.get_mut(index) {
+                st.state = ServiceState::Running;
+                st.pending_start = false;
+            }
+            logger::info(&format!(
+                "Skipping start for '{}': already running live",
+                svc_copy.name
+            ));
+            return;
+        }
+
+        for dep_idx in &deps {
+            self.start_service_item_internal(*dep_idx, visited);
+        }
+
+        let (wait_for_deps, cmd, name) = {
+            let mut guard = self.shared.lock().unwrap();
+            if index >= guard.config.services.len() || index >= guard.states.len() {
+                return;
+            }
+            let s = guard.config.services[index].clone();
+            let mut wait = false;
+            for dep_idx in &deps {
+                if let Some(dep_st) = guard.states.get(*dep_idx) {
+                    if dep_st.state != ServiceState::Running {
+                        wait = true;
+                        break;
+                    }
+                }
+            }
+
+            let now = unsafe { GetTickCount64() };
+            guard.states[index].state = ServiceState::Starting;
+            guard.states[index].transition_start_ms = now;
+            guard.states[index].pending_start = wait;
+            guard.states[index].pending_restart = false;
+            if s.auto_open {
+                guard.states[index].pending_auto_open = true;
+            }
+            (wait, s.start, s.name)
+        };
+
+        if wait_for_deps {
+            logger::info(&format!(
+                "Queued start for '{name}': waiting for dependencies to become Running."
+            ));
+        } else {
+            self.run_command(&cmd, &name, "Start");
+        }
     }
 
     fn stop_service_item(&mut self, index: usize) {
+        self.stop_service_item_internal(index, false);
+    }
+
+    fn stop_service_item_internal(&mut self, index: usize, keep_pending_restart: bool) {
         let (cmd, name) = {
             let mut guard = self.shared.lock().unwrap();
             if index >= guard.config.services.len() {
@@ -477,12 +601,45 @@ impl AppContext {
                 guard.states[index].state = ServiceState::Stopping;
                 guard.states[index].transition_start_ms = unsafe { GetTickCount64() };
                 guard.states[index].pending_auto_open = false;
+                guard.states[index].pending_start = false;
+                if !keep_pending_restart {
+                    guard.states[index].pending_restart = false;
+                }
             }
             (s.stop, s.name)
         };
 
         self.update_tray_icon(false);
         self.run_command(&cmd, &name, "Stop");
+    }
+
+    fn restart_service_item(&mut self, index: usize) {
+        let (st, name) = {
+            let mut guard = self.shared.lock().unwrap();
+            if index >= guard.config.services.len() || index >= guard.states.len() {
+                return;
+            }
+            let st = guard.states[index].state;
+            let name = guard.config.services[index].name.clone();
+            if st == ServiceState::Stopping {
+                guard.states[index].pending_restart = true;
+                logger::info(&format!("Restart queued for '{name}' while stopping."));
+                return;
+            }
+            if st == ServiceState::Running || st == ServiceState::Starting {
+                guard.states[index].pending_restart = true;
+                guard.states[index].pending_start = false;
+            }
+            (st, name)
+        };
+
+        if st == ServiceState::Running || st == ServiceState::Starting {
+            logger::info(&format!("Restarting '{name}': stopping first."));
+            self.stop_service_item_internal(index, true);
+        } else {
+            logger::info(&format!("Restarting '{name}': currently stopped, starting directly."));
+            self.start_service_item(index);
+        }
     }
 
     fn toggle_service(&mut self, index: usize) {
@@ -822,19 +979,27 @@ impl AppContext {
         *next_id += 1;
         let stop_id = *next_id;
         *next_id += 1;
+        let restart_id = *next_id;
+        *next_id += 1;
         let open_id = *next_id;
         *next_id += 1;
 
         let mut start_flags: MENU_ITEM_FLAGS = MF_STRING;
         let mut stop_flags: MENU_ITEM_FLAGS = MF_STRING;
+        let mut restart_flags: MENU_ITEM_FLAGS = MF_STRING;
         let mut open_flags: MENU_ITEM_FLAGS = MF_STRING;
 
         match st {
-            ServiceState::Running | ServiceState::Starting => {
+            ServiceState::Running => {
                 start_flags |= MF_GRAYED;
+            }
+            ServiceState::Starting => {
+                start_flags |= MF_GRAYED;
+                restart_flags |= MF_GRAYED;
             }
             ServiceState::Stopping | ServiceState::Stopped => {
                 stop_flags |= MF_GRAYED;
+                restart_flags |= MF_GRAYED;
                 open_flags |= MF_GRAYED;
             }
         }
@@ -842,12 +1007,14 @@ impl AppContext {
         let has_open = !s.open.is_empty() || s.check_port > 0;
         let _ = AppendMenuW(sub, start_flags, start_id as usize, &HSTRING::from("Start"));
         let _ = AppendMenuW(sub, stop_flags, stop_id as usize, &HSTRING::from("Stop"));
+        let _ = AppendMenuW(sub, restart_flags, restart_id as usize, &HSTRING::from("Restart"));
         if has_open {
             let _ = AppendMenuW(sub, open_flags, open_id as usize, &HSTRING::from("Open Web UI"));
             self.menu_map.insert(open_id, MenuAction::ServiceOpen(idx));
         }
         self.menu_map.insert(start_id, MenuAction::ServiceStart(idx));
         self.menu_map.insert(stop_id, MenuAction::ServiceStop(idx));
+        self.menu_map.insert(restart_id, MenuAction::ServiceRestart(idx));
 
         let toggle_id = *next_id;
         *next_id += 1;
@@ -1034,13 +1201,17 @@ fn handle_ipc_request(shared: &Arc<Mutex<SharedState>>, hwnd: HWND, req_json: &s
             .to_string()
         }
         CMD_START | CMD_STOP | CMD_RESTART => {
-            let found_idx = {
+            let (found_idx, cur_st) = {
                 let guard = shared.lock().unwrap();
-                guard
+                let idx = guard
                     .config
                     .services
                     .iter()
-                    .position(|s| s.name == req.service)
+                    .position(|s| s.name == req.service);
+                let st = idx
+                    .and_then(|i| guard.states.get(i).map(|r| r.state))
+                    .unwrap_or(ServiceState::Stopped);
+                (idx, st)
             };
             let Some(idx) = found_idx else {
                 logger::warn(&format!("IPC {action} requested for unknown service: {}", req.service));
@@ -1050,6 +1221,23 @@ fn handle_ipc_request(shared: &Arc<Mutex<SharedState>>, hwnd: HWND, req_json: &s
                 })
                 .to_string();
             };
+
+            if action == CMD_START {
+                if cur_st == ServiceState::Running {
+                    return json!({
+                        "status": "ok",
+                        "message": format!("{} is already running (use restart to stop and start it)", req.service)
+                    })
+                    .to_string();
+                }
+                if cur_st == ServiceState::Starting {
+                    return json!({
+                        "status": "ok",
+                        "message": format!("{} is already starting", req.service)
+                    })
+                    .to_string();
+                }
+            }
 
             let msg = match action {
                 CMD_START => WM_USER_IPC_START,
@@ -1172,6 +1360,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_para
                     MenuAction::ServiceToggle(idx) => app.toggle_service(idx),
                     MenuAction::ServiceStart(idx) => app.start_service_item(idx),
                     MenuAction::ServiceStop(idx) => app.stop_service_item(idx),
+                    MenuAction::ServiceRestart(idx) => app.restart_service_item(idx),
                     MenuAction::ServiceOpen(idx) => {
                         let target = {
                             let guard = app.shared.lock().unwrap();
@@ -1220,8 +1409,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_para
             LRESULT(0)
         }
         WM_USER_IPC_RESTART => {
-            app.stop_service_item(w_param.0);
-            app.start_service_item(w_param.0);
+            app.restart_service_item(w_param.0);
             LRESULT(0)
         }
         WM_USER_IPC_START_GROUP => {

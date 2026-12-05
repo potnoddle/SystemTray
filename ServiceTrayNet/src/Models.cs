@@ -40,6 +40,9 @@ public sealed class ServiceItem
 
     [YamlMember(Alias = "check_process")]
     public string CheckProcess { get; set; } = string.Empty;
+
+    [YamlMember(Alias = "depends_on")]
+    public List<string> DependsOn { get; set; } = new();
 }
 
 public sealed class GroupInfo
@@ -69,4 +72,6 @@ public sealed class RuntimeServiceState
     public ServiceState State { get; set; } = ServiceState.Stopped;
     public long TransitionStartTick { get; set; }
     public bool PendingAutoOpen { get; set; }
+    public bool PendingStart { get; set; }
+    public bool PendingRestart { get; set; }
 }

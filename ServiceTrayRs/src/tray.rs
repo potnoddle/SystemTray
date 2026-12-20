@@ -8,14 +8,18 @@ use crate::ipc_protocol::{
     CMD_START_GROUP, CMD_STATUS, CMD_STOP, CMD_STOP_GROUP,
 };
 use crate::logger;
-use crate::monitor::{check_service_running, RuntimeServiceState, ServiceState, TrayStatus};
+use crate::monitor::{
+    check_all_services, check_service_running, RuntimeServiceState, ServiceState, TrayStatus,
+};
 use crate::pipe_server::NamedPipeServer;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::Duration;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -34,15 +38,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DispatchMessageW, GetCursorPos, GetMenuItemCount, GetMenuItemRect, GetMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
-    SetMenuDefaultItem, SetMenuItemInfoW, SetTimer, SetWindowsHookExW, TrackPopupMenu,
+    SetMenuDefaultItem, SetMenuItemInfoW, SetWindowsHookExW, TrackPopupMenu,
     TranslateMessage, UnhookWindowsHookEx, HHOOK, HMENU, HWND_MESSAGE, MENUITEMINFOW,
     MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_ID, MSG,
     MSGF_MENU, SW_HIDE, SW_SHOWNORMAL, TPM_RIGHTBUTTON, WH_MSGFILTER, WM_APP, WM_COMMAND,
-    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER,
+    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER,
     WNDCLASSEXW,
 };
 
-const ID_TIMER_CHECK: usize = 101;
 const ID_BASE_SERVICE: u32 = 1000;
 const ID_RELOAD: u32 = 9001;
 const ID_OPEN_CONFIG: u32 = 9002;
@@ -54,6 +57,7 @@ const WM_USER_IPC_STOP: u32 = WM_USER + 101;
 const WM_USER_IPC_RESTART: u32 = WM_USER + 102;
 const WM_USER_IPC_START_GROUP: u32 = WM_USER + 103;
 const WM_USER_IPC_STOP_GROUP: u32 = WM_USER + 104;
+const WM_USER_POLL_COMPLETE: u32 = WM_USER + 106;
 
 #[derive(Clone, Copy)]
 enum MenuAction {
@@ -71,10 +75,18 @@ struct TrackedMenuInfo {
     service_index_by_pos: Vec<Option<usize>>,
 }
 
+struct MonitorSignal {
+    stop: bool,
+    wake_now: bool,
+}
+
 struct SharedState {
     config: Config,
     states: Vec<RuntimeServiceState>,
     last_tray_status: TrayStatus,
+    pending_to_start: Vec<(String, String)>,
+    pending_to_restart: Vec<usize>,
+    pending_to_open: Vec<(String, String)>,
 }
 
 struct AppContext {
@@ -83,6 +95,8 @@ struct AppContext {
     config_path: PathBuf,
     shared: Arc<Mutex<SharedState>>,
     pipe_server: Option<NamedPipeServer>,
+    monitor_signal: Arc<(Mutex<MonitorSignal>, Condvar)>,
+    monitor_thread: Option<JoinHandle<()>>,
 
     h_menu: HMENU,
     menu_map: HashMap<u32, MenuAction>,
@@ -236,9 +250,38 @@ impl AppContext {
             self.last_tray_status = TrayStatus::Stopped;
             self.last_tray_tooltip = "Service Manager".to_string();
 
-            self.update_service_states();
-            SetTimer(self.hwnd, ID_TIMER_CHECK, 1500, None);
+            poll_service_states(&self.shared);
+            self.drain_poll_actions();
             self.build_menu();
+
+            let shared_mon = Arc::clone(&self.shared);
+            let signal_mon = Arc::clone(&self.monitor_signal);
+            let hwnd_mon = self.hwnd.0 as usize;
+            let handle = std::thread::spawn(move || {
+                let (lock, cvar) = &*signal_mon;
+                loop {
+                    {
+                        let guard = lock.lock().unwrap();
+                        let (mut guard, _) = cvar
+                            .wait_timeout_while(guard, Duration::from_millis(1500), |s| {
+                                !s.stop && !s.wake_now
+                            })
+                            .unwrap();
+                        if guard.stop {
+                            break;
+                        }
+                        guard.wake_now = false;
+                    }
+                    poll_service_states(&shared_mon);
+                    let _ = PostMessageW(
+                        HWND(hwnd_mon as *mut _),
+                        WM_USER_POLL_COMPLETE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
+            self.monitor_thread = Some(handle);
 
             let shared_clone = Arc::clone(&self.shared);
             let hwnd_raw = self.hwnd.0 as usize;
@@ -376,114 +419,23 @@ impl AppContext {
         }
     }
 
-    fn update_service_states(&mut self) {
-        let services_copy = {
-            let mut guard = self.shared.lock().unwrap();
-            let len = guard.config.services.len();
-            if guard.states.len() != len {
-                guard.states.resize(len, RuntimeServiceState::default());
-            }
-            guard.config.services.clone()
-        };
-
-        let running_results: Vec<bool> = services_copy.iter().map(check_service_running).collect();
-        let now = unsafe { GetTickCount64() };
-        let mut to_open: Vec<(String, String)> = Vec::new();
-        let mut to_start: Vec<(String, String)> = Vec::new();
-        let mut to_restart: Vec<usize> = Vec::new();
-
-        {
-            let mut guard = self.shared.lock().unwrap();
-            if guard.states.len() == services_copy.len() {
-                for (i, s) in services_copy.iter().enumerate() {
-                    let is_running = running_results[i];
-                    let deps = get_dependency_indices_locked(&guard.config, i);
-                    let start_timeout_ms: u64 = if s.requires_docker
-                        || s.check_process.eq_ignore_ascii_case("com.docker.backend.exe")
-                        || s.name == "Docker Desktop"
-                    {
-                        90_000
-                    } else {
-                        15_000
-                    };
-
-                    let cur_state = guard.states[i].state;
-                    let cur_pending_start = guard.states[i].pending_start;
-                    let cur_transition_ms = guard.states[i].transition_start_ms;
-
-                    match cur_state {
-                        ServiceState::Starting => {
-                            if cur_pending_start {
-                                let mut all_deps_running = true;
-                                let mut any_dep_failed = false;
-                                for dep_idx in deps {
-                                    if let Some(dep_st) = guard.states.get(dep_idx) {
-                                        if dep_st.state != ServiceState::Running {
-                                            all_deps_running = false;
-                                            if dep_st.state == ServiceState::Stopped {
-                                                any_dep_failed = true;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if all_deps_running {
-                                    guard.states[i].pending_start = false;
-                                    guard.states[i].transition_start_ms = now;
-                                    to_start.push((s.start.clone(), s.name.clone()));
-                                } else if any_dep_failed || now.saturating_sub(cur_transition_ms) > 120_000 {
-                                    guard.states[i].pending_start = false;
-                                    guard.states[i].pending_auto_open = false;
-                                    guard.states[i].state = ServiceState::Stopped;
-                                    logger::warn(&format!("Dependency startup failed or timed out for '{}'", s.name));
-                                }
-                            } else if is_running {
-                                guard.states[i].state = ServiceState::Running;
-                                if guard.states[i].pending_auto_open {
-                                    guard.states[i].pending_auto_open = false;
-                                    let target = if !s.open.is_empty() {
-                                        s.open.clone()
-                                    } else if s.check_port > 0 {
-                                        format!("http://127.0.0.1:{}", s.check_port)
-                                    } else {
-                                        String::new()
-                                    };
-                                    if !target.is_empty() {
-                                        to_open.push((target, s.name.clone()));
-                                    }
-                                }
-                            } else if now.saturating_sub(cur_transition_ms) > start_timeout_ms {
-                                guard.states[i].state = ServiceState::Stopped;
-                                guard.states[i].pending_auto_open = false;
-                            }
-                        }
-                        ServiceState::Stopping => {
-                            if !is_running {
-                                guard.states[i].state = ServiceState::Stopped;
-                                guard.states[i].pending_auto_open = false;
-                                if guard.states[i].pending_restart {
-                                    guard.states[i].pending_restart = false;
-                                    to_restart.push(i);
-                                }
-                            } else if now.saturating_sub(cur_transition_ms) > 15_000 {
-                                guard.states[i].state = ServiceState::Running;
-                                guard.states[i].pending_restart = false;
-                            }
-                        }
-                        _ => {
-                            guard.states[i].state = if is_running {
-                                ServiceState::Running
-                            } else {
-                                ServiceState::Stopped
-                            };
-                            if !is_running {
-                                guard.states[i].pending_auto_open = false;
-                            }
-                        }
-                    }
-                }
-            }
+    fn trigger_monitor_poll(&self) {
+        let (lock, cvar) = &*self.monitor_signal;
+        if let Ok(mut guard) = lock.lock() {
+            guard.wake_now = true;
+            cvar.notify_one();
         }
+    }
+
+    fn drain_poll_actions(&mut self) {
+        let (to_start, to_restart, to_open) = {
+            let mut guard = self.shared.lock().unwrap();
+            (
+                std::mem::take(&mut guard.pending_to_start),
+                std::mem::take(&mut guard.pending_to_restart),
+                std::mem::take(&mut guard.pending_to_open),
+            )
+        };
 
         for (cmd, name) in to_start {
             self.run_command(&cmd, &name, "Start");
@@ -705,12 +657,17 @@ impl AppContext {
         {
             let mut guard = self.shared.lock().unwrap();
             guard.states = vec![RuntimeServiceState::default(); cfg.services.len()];
+            guard.pending_to_start.clear();
+            guard.pending_to_restart.clear();
+            guard.pending_to_open.clear();
             guard.config = cfg;
         }
 
-        self.update_service_states();
+        poll_service_states(&self.shared);
+        self.drain_poll_actions();
         self.build_menu();
         self.update_tray_icon(true);
+        self.trigger_monitor_poll();
         self.show_balloon("Service Manager", "Configuration reloaded.", true);
     }
 
@@ -1048,7 +1005,6 @@ impl AppContext {
     }
 
     fn show_context_menu(&mut self) {
-        self.update_service_states();
         self.build_menu();
 
         unsafe {
@@ -1073,11 +1029,136 @@ impl AppContext {
 
             let _ = PostMessageW(self.hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         }
+
+        self.trigger_monitor_poll();
+    }
+}
+
+fn poll_service_states(shared: &Arc<Mutex<SharedState>>) {
+    let services_copy = {
+        let mut guard = shared.lock().unwrap();
+        let len = guard.config.services.len();
+        if guard.states.len() != len {
+            guard.states.resize(len, RuntimeServiceState::default());
+        }
+        guard.config.services.clone()
+    };
+
+    let running_results: Vec<bool> = check_all_services(&services_copy);
+    let now = unsafe { GetTickCount64() };
+    let mut to_open: Vec<(String, String)> = Vec::new();
+    let mut to_start: Vec<(String, String)> = Vec::new();
+    let mut to_restart: Vec<usize> = Vec::new();
+
+    {
+        let mut guard = shared.lock().unwrap();
+        if guard.states.len() == services_copy.len() {
+            for (i, s) in services_copy.iter().enumerate() {
+                let is_running = running_results[i];
+                let deps = get_dependency_indices_locked(&guard.config, i);
+                let start_timeout_ms: u64 = if s.requires_docker
+                    || s.check_process.eq_ignore_ascii_case("com.docker.backend.exe")
+                    || s.name == "Docker Desktop"
+                {
+                    90_000
+                } else {
+                    15_000
+                };
+
+                let cur_state = guard.states[i].state;
+                let cur_pending_start = guard.states[i].pending_start;
+                let cur_transition_ms = guard.states[i].transition_start_ms;
+
+                match cur_state {
+                    ServiceState::Starting => {
+                        if cur_pending_start {
+                            let mut all_deps_running = true;
+                            let mut any_dep_failed = false;
+                            for dep_idx in deps {
+                                if let Some(dep_st) = guard.states.get(dep_idx) {
+                                    if dep_st.state != ServiceState::Running {
+                                        all_deps_running = false;
+                                        if dep_st.state == ServiceState::Stopped {
+                                            any_dep_failed = true;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if all_deps_running {
+                                guard.states[i].pending_start = false;
+                                guard.states[i].transition_start_ms = now;
+                                to_start.push((s.start.clone(), s.name.clone()));
+                            } else if any_dep_failed || now.saturating_sub(cur_transition_ms) > 120_000 {
+                                guard.states[i].pending_start = false;
+                                guard.states[i].pending_auto_open = false;
+                                guard.states[i].state = ServiceState::Stopped;
+                                logger::warn(&format!("Dependency startup failed or timed out for '{}'", s.name));
+                            }
+                        } else if is_running {
+                            guard.states[i].state = ServiceState::Running;
+                            if guard.states[i].pending_auto_open {
+                                guard.states[i].pending_auto_open = false;
+                                let target = if !s.open.is_empty() {
+                                    s.open.clone()
+                                } else if s.check_port > 0 {
+                                    format!("http://127.0.0.1:{}", s.check_port)
+                                } else {
+                                    String::new()
+                                };
+                                if !target.is_empty() {
+                                    to_open.push((target, s.name.clone()));
+                                }
+                            }
+                        } else if now.saturating_sub(cur_transition_ms) > start_timeout_ms {
+                            guard.states[i].state = ServiceState::Stopped;
+                            guard.states[i].pending_auto_open = false;
+                        }
+                    }
+                    ServiceState::Stopping => {
+                        if !is_running {
+                            guard.states[i].state = ServiceState::Stopped;
+                            guard.states[i].pending_auto_open = false;
+                            if guard.states[i].pending_restart {
+                                guard.states[i].pending_restart = false;
+                                to_restart.push(i);
+                            }
+                        } else if now.saturating_sub(cur_transition_ms) > 15_000 {
+                            guard.states[i].state = ServiceState::Running;
+                            guard.states[i].pending_restart = false;
+                        }
+                    }
+                    _ => {
+                        guard.states[i].state = if is_running {
+                            ServiceState::Running
+                        } else {
+                            ServiceState::Stopped
+                        };
+                        if !is_running {
+                            guard.states[i].pending_auto_open = false;
+                        }
+                    }
+                }
+            }
+            guard.pending_to_start.extend(to_start);
+            guard.pending_to_restart.extend(to_restart);
+            guard.pending_to_open.extend(to_open);
+        }
     }
 }
 
 impl Drop for AppContext {
     fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.monitor_signal;
+            if let Ok(mut guard) = lock.lock() {
+                guard.stop = true;
+                cvar.notify_one();
+            }
+        }
+        if let Some(handle) = self.monitor_thread.take() {
+            let _ = handle.join();
+        }
         if let Some(mut srv) = self.pipe_server.take() {
             srv.stop();
         }
@@ -1342,10 +1423,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_para
     }
 
     match msg {
-        WM_TIMER => {
-            if w_param.0 == ID_TIMER_CHECK {
-                app.update_service_states();
-            }
+        WM_USER_POLL_COMPLETE => {
+            app.drain_poll_actions();
             LRESULT(0)
         }
         WM_TRAY_CALLBACK => {
@@ -1448,8 +1527,19 @@ pub fn run(h_inst: HINSTANCE) -> i32 {
             config: Config::default(),
             states: Vec::new(),
             last_tray_status: TrayStatus::Stopped,
+            pending_to_start: Vec::new(),
+            pending_to_restart: Vec::new(),
+            pending_to_open: Vec::new(),
         })),
         pipe_server: None,
+        monitor_signal: Arc::new((
+            Mutex::new(MonitorSignal {
+                stop: false,
+                wake_now: false,
+            }),
+            Condvar::new(),
+        )),
+        monitor_thread: None,
         h_menu: HMENU::default(),
         menu_map: HashMap::new(),
         group_names: Vec::new(),

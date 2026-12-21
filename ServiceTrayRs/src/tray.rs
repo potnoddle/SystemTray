@@ -39,12 +39,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetMenuItemCount, GetMenuItemRect, GetMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
     SetMenuDefaultItem, SetMenuItemInfoW, SetWindowsHookExW, TrackPopupMenu,
-    TranslateMessage, UnhookWindowsHookEx, HHOOK, HMENU, HWND_MESSAGE, MENUITEMINFOW,
-    MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_ID, MSG,
-    MSGF_MENU, SW_HIDE, SW_SHOWNORMAL, TPM_RIGHTBUTTON, WH_MSGFILTER, WM_APP, WM_COMMAND,
-    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER,
-    WNDCLASSEXW,
+    TranslateMessage, UnhookWindowsHookEx, HHOOK, HMENU, MENUITEMINFOW, MENU_ITEM_FLAGS,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_ID, MSG, MSGF_MENU, SW_HIDE,
+    SW_SHOWNORMAL, TPM_RIGHTBUTTON, WH_MSGFILTER, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_OVERLAPPED,
 };
+
+pub const WINDOW_CLASS_NAME: &str = "ServiceManagerClass";
+pub const WINDOW_TITLE: &str = "Service Manager";
 
 const ID_BASE_SERVICE: u32 = 1000;
 const ID_RELOAD: u32 = 9001;
@@ -58,6 +60,8 @@ const WM_USER_IPC_RESTART: u32 = WM_USER + 102;
 const WM_USER_IPC_START_GROUP: u32 = WM_USER + 103;
 const WM_USER_IPC_STOP_GROUP: u32 = WM_USER + 104;
 const WM_USER_POLL_COMPLETE: u32 = WM_USER + 106;
+pub const WM_USER_PING_AND_RESTORE_TRAY: u32 = WM_USER + 107;
+pub const TRAY_PING_ACK: usize = 0x534D_4F4B; // "SMOK"
 
 #[derive(Clone, Copy)]
 enum MenuAction {
@@ -181,7 +185,7 @@ impl AppContext {
     fn init(&mut self) -> bool {
         unsafe {
             self.taskbar_created_msg = RegisterWindowMessageW(&HSTRING::from("TaskbarCreated"));
-            let class_name = HSTRING::from("ServiceManagerClass");
+            let class_name = HSTRING::from(WINDOW_CLASS_NAME);
 
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -196,17 +200,19 @@ impl AppContext {
                 return false;
             }
 
-            let win_title = HSTRING::from("Service Manager");
+            let win_title = HSTRING::from(WINDOW_TITLE);
+            // Use a hidden top-level window (no WS_VISIBLE) instead of HWND_MESSAGE
+            // so TaskbarCreated broadcasts are received and FindWindowW can locate us.
             let hwnd = CreateWindowExW(
                 Default::default(),
                 &class_name,
                 &win_title,
-                Default::default(),
+                WS_OVERLAPPED,
                 0,
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
+                None,
                 None,
                 self.h_inst,
                 None,
@@ -353,6 +359,23 @@ impl AppContext {
             icon
         } else {
             self.base_icon
+        }
+    }
+
+    fn ensure_tray_icon_visible(&mut self) {
+        self.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        self.nid.hIcon = self.get_tray_status_icon(self.last_tray_status);
+        copy_wide_trunc(&mut self.nid.szTip, &self.last_tray_tooltip);
+        unsafe {
+            if Shell_NotifyIconW(NIM_MODIFY, &self.nid) == false {
+                logger::warn("Tray icon missing from shell; re-adding via NIM_ADD.");
+                if Shell_NotifyIconW(NIM_ADD, &self.nid) == true {
+                    self.tray_added = true;
+                    self.update_tray_icon(true);
+                } else {
+                    logger::error("Shell_NotifyIconW NIM_ADD failed while restoring tray icon.");
+                }
+            }
         }
     }
 
@@ -1416,13 +1439,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_para
     let app = &mut *ptr;
 
     if app.taskbar_created_msg != 0 && msg == app.taskbar_created_msg {
-        let _ = Shell_NotifyIconW(NIM_ADD, &app.nid);
-        app.tray_added = true;
-        app.update_tray_icon(true);
+        logger::info("TaskbarCreated received; restoring tray icon.");
+        app.ensure_tray_icon_visible();
         return LRESULT(0);
     }
 
     match msg {
+        WM_USER_PING_AND_RESTORE_TRAY => {
+            logger::info("Startup health ping received; verifying system tray icon visibility.");
+            app.ensure_tray_icon_visible();
+            LRESULT(TRAY_PING_ACK as isize)
+        }
         WM_USER_POLL_COMPLETE => {
             app.drain_poll_actions();
             LRESULT(0)
